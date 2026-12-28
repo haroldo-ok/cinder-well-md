@@ -1,4 +1,4 @@
-# Cinderwell 2.2
+# Cinderwell 
 
 A prerendered roguelite choose-your-own-adventure for the Sega Master System.
 4 MB ROM (Sega mapper, 256 banks, battery RAM). Same speed on 60 Hz and 50 Hz consoles. One joypad.
