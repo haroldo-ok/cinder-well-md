@@ -61,8 +61,6 @@
 #define SET_RELIC14 57
 #define SET_RELIC15 58
 #define NSETS 59
-#define TILE_BANK0 78
-#define SLOT0 105
 #define CL_IDLE 0
 #define CL_APPEAR 1
 #define CL_ATTACK 2
@@ -79,7 +77,8 @@
 #define CL_LEFT 13
 #define CL_MID 14
 #define CL_RIGHT 15
-typedef struct{unsigned char bank;unsigned int addr;unsigned char n;}clip_t;
-extern const clip_t clips[];extern const unsigned char set_pal[][16];extern const unsigned int set_clip[][16];
-extern const unsigned int set_snap[][3];extern const unsigned int set_exit[];extern const unsigned int set_exit_tab[];
+/* idx: place in the scene's own clip list. kind: 0 loop, 1 back to the resting picture, 2 stays on its last picture, 3 entrance */
+typedef struct { unsigned char set, idx, n, hold, kind, own; const unsigned char *ev; } clip_t;
+extern const clip_t clips[]; extern const unsigned short set_clip[][16]; extern const unsigned long set_off[];
+extern const unsigned char set_hub[][3];           /* clip list places of: the resting picture (or the 3 doors); [1] is the entrance if there is one */
 #endif

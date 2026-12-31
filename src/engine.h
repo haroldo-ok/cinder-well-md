@@ -1,276 +1,239 @@
-/* text, HUD, frame loop, animation control and menus (console build only; the PC bot has its own in host.h) */
-#define UI 0x0800                       /* name-table flag: use the sprite (UI) palette */
+/* text, HUD, frame loop, animation control, sound and menus (console build only; the PC bot has its own in host.h).
+ * Rooms and menus think in the original 32-letter rows 14 to 23; here row 14 is screen row 18 and letters start one column in. */
+#include "ui_data.h"
+#include "audio_data.h"
+#include "audio.h"
 u8 cur_set, cur_idle, looping, in_pause; u16 pressed; u8 hud_dirty, hud_on;
-static u16 exit_base, keys; static u8 hud_wipe, flt_t, flt_x, flt_y, flt_n, flash, bright, tint, raw_text; static char flt_s[6];
-static u8 shadow[320];                  /* what the ten text rows show, so PAUSE can put them back */
-static void impact(void);
+static u16 keys; static u8 hud_wipe, flt_t, flt_x, flt_y, flt_n, flash, bright, tint, shake; static char flt_s[6];
 static u16 seen[NSETS]; static u8 seen_now; /* clips already watched may be hurried */
-static u8 ax, ay, a_fr, a_tick, a_pose, a_drawn; s8 ally_dx, ally_dy;
+static u8 a_fr, a_tick, a_pose, a_page; s8 ally_dx, ally_dy;
+static void impact(void);
+#define ATTR(pal, tile) ((u16)(0x8000 | ((pal) << 13) | (tile)))
 
 u8 rnd(u8 n) {                          /* inside a run the clock plays no part: a resumed run must unfold exactly as it did */
 	rnd_s ^= rnd_s << 7; rnd_s ^= rnd_s >> 9; rnd_s ^= rnd_s << 8;
 	return (u8)(((u16)(u8)(run_on ? rnd_s >> 3 : rnd_s ^ v_clock) * n) >> 8);
 }
-void sfx(u8 n) { if (n && !replay) PSGSFXPlay((void *)sfx_tab[n], SFX_CHANNELS2AND3); }
-static u8 mus;
+/* ------------------------------------------------------------------ sound: XGM2, music with drums on PCM 1, effects on PCM 2 and 3 */
+static u8 mus, fx_ch, fx_pri[2];
+void sfx(u8 n) {
+	const sfx_t *f = &sfx_tab[n]; u8 c, o;
+	if (!n || replay) return;
+	c = fx_ch ^= 1; o = c ^ 1;          /* take turns, but a small sound does not cut a big one short */
+	if (XGM2_isPlayingPCM(c ? SOUND_PCM_CH3_MSK : SOUND_PCM_CH2_MSK) && fx_pri[c] > f->pri) {
+		if (!XGM2_isPlayingPCM(o ? SOUND_PCM_CH3_MSK : SOUND_PCM_CH2_MSK) || fx_pri[o] <= f->pri) fx_ch = c = o; else return;
+	}
+	fx_pri[c] = f->pri;
+	XGM2_playPCMEx(f->data, f->len, c ? SOUND_PCM_CH3 : SOUND_PCM_CH2, 10, f->half, FALSE);
+}
 static void tune(u8 m, u8 once) {
 	mus = m; if (sv.opt & OPT_MUTE) return;
-	__asm__("di"); v_mbank = mus_bank[m]; if (once) PSGPlayNoRepeat((void *)mus_addr[m]); else PSGPlay((void *)mus_addr[m]); __asm__("ei");
+	XGM2_setLoopNumber(once ? 0 : -1); XGM2_play(mus_tab[m]);
 }
 void music(u8 m) { if (m != mus) tune(m, 0); }
 void jingle(u8 m) { tune(m, 1); }
-void apply_mute(void) { if (sv.opt & OPT_MUTE) PSGStop(); else tune(mus, 0); }
+void apply_mute(void) { if (sv.opt & OPT_MUTE) XGM2_stop(); else tune(mus, 0); }
 
 /* ------------------------------------------------------------------ text */
-void put_at(u8 x, u8 y, const char *s, u8 n) {
-	u8 c, *d;
+#define ROWS 10
+static u16 txt[ROWS][40]; static u16 txt_dirty; static u16 kept[ROWS][40];
+#define BLANK ATTR(3, T_FONT)
+static void glyphs(u8 x, u8 y, const char *s, u8 n) {   /* x, y in screen cells of the panel */
+	u8 c; u16 *d = &txt[y][x];
 	if (replay) return;
-	d = shadow + (((u16)(y - 14)) << 5) + x;
-	v_busy = 1;
-	SMS_setNextTileatXY(x, y);
-	while (n--) { c = *s; if (c) { c -= 32; ++s; } SMS_setTile((u16)c | UI); if (!raw_text) *d++ = c; }
-	v_busy = 0;
+	while (n-- && x < 40) { c = *s; if (c) { c -= 32; ++s; } *d++ = BLANK + c; ++x; }
+	txt_dirty |= 1 << y;
 }
-/* every T("...") is a number, 0xE000 + n. A table at the start of the text bank says where text n is: 2 bits of bank, 14 of place.
- * Anything below 0xE000 is an ordinary pointer. The caller's bank must be saved: reach() changes it */
-static const char *reach(const char *s) {
-	static const u8 tbank[4] = { TEXT_BANK, TEXT_BANK + 1, TEXT_BANK2, TEXT_BANK2 + 1 }; u16 a;
-	if ((u16)s < 0xE000) return s;
-	SMS_mapROMBank(TEXT_BANK); a = ((const u16 *)0x8000)[(u16)s - 0xE000];
-	SMS_mapROMBank(tbank[a >> 14]); return (const char *)(0x8000u + (a & 0x3FFFu));
-}
-u8 fetch(char *d, const char *s, u8 max) {
-	u8 n = 0; SMS_saveROMBank();
-	s = reach(s); while (*s && n < max) { *d++ = *s++; ++n; }
-	*d = 0; SMS_restoreROMBank(); return n;
-}
+void put_at(u8 x, u8 y, const char *s, u8 n) { glyphs(x + 1, y - 14, s, n > 38 ? 38 : n); }
+u8 fetch(char *d, const char *s, u8 max) { u8 n = 0; while (*s && n < max) { *d++ = *s++; ++n; } *d = 0; return n; }
 static u8 slen(const char *s) { u8 n = 0; while (*s++) ++n; return n; }
 void put(u8 x, u8 y, const char *s) { put_at(x, y, s, slen(s)); }
-static char tb[40];
-void put_t(u8 x, u8 y, const char *s) { fetch(tb, s, 32); put(x, y, tb); }
-void redraw_rows(void) {                /* after PAUSE */
-	u8 y, x; const u8 *p = shadow;
-	v_busy = 1;
-	for (y = 14; y < 24; ++y) { SMS_setNextTileatXY(0, y); for (x = 32; x; --x) SMS_setTile((u16)*p++ | UI); }
-	v_busy = 0;
-}
-void clear_rows(u8 y, u8 n) {
-	u8 i; for (i = 0; i < n; ++i) put_at(0, y + i, "", 32);
-}
+static char tb[64];
+void put_t(u8 x, u8 y, const char *s) { put(x, y, s); }
+void clear_rows(u8 y, u8 n) { while (n--) { glyphs(0, y - 14, "", 40); ++y; } }
 char *num(char *d, u16 v) {
 	u16 p = 1000; u8 st = 0, c;
 	while (p) { c = '0'; while (v >= p) { v -= p; ++c; } if (c != '0' || st || p == 1) { *d++ = c; st = 1; } p = p == 1000 ? 100 : p == 100 ? 10 : p == 10 ? 1 : 0; }
 	*d = 0; return d;
 }
 static void bar(u8 x, u8 y, u8 w, s16 v, s16 m) {
-	char b[12]; u8 i; s16 q;
+	char b[20]; u8 i; s16 q;
 	if (v < 0) v = 0;
-	while (m > 800) { m >>= 1; v = (v + 1) >> 1; }      /* big foes must not overflow 16 bits */
 	q = v ? (v * (w << 2)) / m : 0; if (v && !q) q = 1;
 	for (i = 0; i < w; ++i) { b[i] = (char)(123 + (q > 4 ? 4 : q)); q = q > 4 ? q - 4 : 0; }
-	put_at(x, y, b, w);
+	glyphs(x, y, b, w);
 }
 void hud(void) {
-	char b[8], *e;
+	char b[12], *e;
 	hud_dirty = 0; if (replay) return;
-	if (!hud_on) { hud_wipe = 1; put_at(0, 14, "________________________________", 32); put_at(15, 14, "^", 1); clear_rows(15, 1); return; }
+	if (!hud_on) { hud_wipe = 1; clear_rows(14, 2); return; }
 	if (hud_wipe) { hud_wipe = 0; clear_rows(14, 1); }
-	put(0, 14, "#"); bar(1, 14, 5, hp, maxhp);
-	e = num(b, hp < 0 ? 0 : hp); *e++ = '/'; num(e, maxhp); put_at(6, 14, b, 7);
-	put(13, 14, "&"); num(b, oil); put_at(14, 14, b, 2);
-	put(16, 14, "$"); num(b, gold); put_at(17, 14, b, 4);
-	put(21, 14, "*"); num(b, tonics); put_at(22, 14, b, 3);
-	b[0] = 'W'; b[1] = '1' + zone; b[2] = '-'; b[3] = room_no > LAST_ROOM ? '!' : '0' + room_no; b[4] = 0; put(27, 14, b);
-	if (game_state == 4) { { u8 k = fetch(tb, trait_name[trait], 9); fetch(tb + k, enemies[en].name, 20); } put_at(0, 15, tb, 22); bar(22, 15, 9, ehp, emax); }
-	else { put_at(0, 15, "________________________________", 32); }
+	glyphs(1, 0, "#", 1); bar(2, 0, 8, hp, maxhp);
+	e = num(b, hp < 0 ? 0 : hp); *e++ = '/'; num(e, maxhp); glyphs(11, 0, b, 7);
+	glyphs(19, 0, "&", 1); e = num(b, oil); *e++ = '/'; num(e, maxoil); glyphs(20, 0, b, 5);
+	glyphs(26, 0, "$", 1); num(b, gold); glyphs(27, 0, b, 4);
+	glyphs(31, 0, "*", 1); num(b, tonics); glyphs(32, 0, b, 2);
+	b[0] = 'W'; b[1] = '1' + zone; b[2] = '-'; b[3] = room_no > LAST_ROOM ? '!' : '0' + room_no; b[4] = 0; glyphs(35, 0, b, 4);
+	if (game_state == 4) { u8 k = fetch(tb, trait_name[trait], 9); fetch(tb + k, enemies[en].name, 20); glyphs(2, 1, tb, 24); bar(27, 1, 11, ehp, emax); }
+	else clear_rows(15, 1);
 }
+/* the companion, floating numbers and the dust, embers and snow in the air: hardware sprites */
+#include "sprites.h"
 
 /* ------------------------------------------------------------------ frame */
-static void float_num(u8 who, s16 v) {
-	char b[6], *p = flt_s; u8 n;
-	*p++ = v < 0 ? '+' : '-'; if (v < 0) v = -v;
-	num(b, v); n = slen(b); __builtin_memcpy(p, b, 3); flt_n = n + 1;
-	if (!v) { __builtin_memcpy(flt_s, "BLOCK", 5); flt_n = 5; }
-	flt_x = v ? 116 : 108; flt_y = who ? 92 : 44; flt_t = 44;
-}
-static u8 ally_seen(void) {             /* beside you in fights, at doors and in corridors */
-	if (!ally || !run_on || bright < 3 || v_state == V_DONE && !looping && game_state != 4) return 0;
-	return cur_set <= SET_WINTER ? game_state == 4 : cur_set >= SET_JUN0 && cur_set <= SET_WALK3;
-}
-static void sprites(void) {
-	u8 i, j, y, n = 0; u16 f; if (v_satf) return;
-	if (flt_t) {
-		--flt_t; y = flt_y - 12 + (flt_t > 32 ? (flt_t - 32) : 0);
-		if (flt_t) for (; n < flt_n; ++n) { v_saty[n] = y; v_satx[n << 1] = flt_x + (n << 3); v_satx[(n << 1) + 1] = flt_s[n] - 32; }
-		a_drawn = 1;
-	}
-	if (ally_seen()) {
-		if (++a_tick >= 7) {
-			a_tick = 0; a_fr = (a_fr + 1) & 7;
-			f = ally == ALLY_WISP ? a_fr : a_pose ? 12 + a_pose - 1 : 8 + (a_fr & 3);
-			v_sprite(SPRITE_DATA + f * 288u);
+/* elites are the same footage under different light. Colours are 0000bbb0ggg0rrr0 */
+static u16 shade(u16 c, u8 l) {
+	s16 r = (c >> 1) & 7, g = (c >> 5) & 7, b = (c >> 9) & 7, m;
+	if (tint) {
+		m = r > g ? r : g; if (b > m) m = b;
+		switch (tint) {
+		case TR_FROZEN: r >>= 1; g = (g + m) >> 1; b = m; break;
+		case TR_ROTTEN: r = (r + 1) >> 1; g = m; b >>= 1; break;
+		case TR_BURNING: g = (g + b) >> 1; b = m == 7 ? b >> 1 : b >> 2; r = m; break;
+		case TR_GILDED: r = m; g = m - (m > 1) - (m > 4); b = m > 5 ? m - 4 : 0; break;
+		case 6: r = r >> 2; g = g > 1 ? g - 1 : 0; b = m; break;       /* the long night */
+		case TR_HOLLOW: r = g = b = (r + g + g + b + 1) >> 2; break;
 		}
-		ax = 18 + ally_dx; ay = (ally == ALLY_WISP ? 58 + (a_fr > 4 ? 8 - a_fr : a_fr) : 84) + ally_dy;
-		for (i = 0; i < 24; i += 8) for (j = 0; j < 24; j += 8) { v_saty[n] = ay + j - 1; v_satx[n << 1] = ax + i; v_satx[(n << 1) + 1] = 96 + i / 8 * 3 + (j >> 3); ++n; }
-		a_drawn = 1;
 	}
-	if (a_drawn) { v_satn = n; v_satf = 1; if (!n) a_drawn = 0; }
+	if (l < 7) { static const u8 lv[8][8] = { { 0 }, { 0, 0, 0, 0, 0, 1, 1, 1 }, { 0, 0, 0, 1, 1, 1, 2, 2 }, { 0, 0, 1, 1, 2, 2, 3, 3 }, { 0, 0, 1, 2, 2, 3, 3, 4 }, { 0, 1, 1, 2, 3, 4, 4, 5 }, { 0, 1, 2, 3, 3, 4, 5, 6 }, { 0, 1, 2, 3, 4, 5, 6, 7 } }; r = lv[l][r]; g = lv[l][g]; b = lv[l][b]; }
+	else if (l > 7) { l -= 7; r += l; g += l; b += l; if (r > 7) r = 7; if (g > 7) g = 7; if (b > 7) b = 7; }
+	return (r << 1) | (g << 5) | (b << 9);
 }
-static u8 shade(u8 c, u8 d) {           /* elites are the same footage under different light */
-	u8 r = c & 3, g = (c >> 2) & 3, b = c >> 4, m;
-	m = r > g ? r : g; if (b > m) m = b;
-	switch (tint) {
-	case TR_FROZEN: r >>= 1; b = m; break;
-	case TR_ROTTEN: g = m; r = (r + 1) >> 1; b >>= 1; break;
-	case TR_BURNING: r = m; g = (g + b) >> 1; b = m == 3 ? b >> 1 : 0; break;
-	case TR_GILDED: r = m; g = m ? m - (m < 3) : 0; b = m == 3 ? 1 : 0; break;
-	case 6: r = 0; g = g ? g - 1 : 0; b = m; break;        /* the long night */
-	case TR_HOLLOW: r = g = b = (r + g + g + b + 1) >> 2; break;
-	}
-	r = r > d ? r - d : 0; g = g > d ? g - d : 0; b = b > d ? b - d : 0;
-	return r | (g << 2) | (b << 4);
+static u16 cram[48];
+static void light(u8 l) {               /* 0 black .. 7 full, more = overexposed */
+	const u16 *p = v_palette(cur_set); u16 i;
+	for (i = 0; i < 48; ++i) cram[i] = shade(p[i], l);
+	cram[0] = 0; PAL_setColors(0, cram, 48, DMA_QUEUE);
 }
-void set_pal_level(u8 l) {              /* 0 black .. 3 full */
-	const u8 *p = set_pal[cur_set]; u8 i;
-	while (v_palf) ;
-	for (i = 0; i < 16; ++i) v_pal[i] = shade(p[i], 3 - l);
-	bright = l; v_palf = 1;
-}
+void set_pal_level(u8 l) { static const u8 q[4] = { 0, 2, 5, 7 }; bright = q[l]; light(bright); }     /* 0 black .. 3 full */
 static void impact(void) {
 	if (imp_who == 2) return;
 	if (!replay) float_num(imp_who, imp_val);
 	if (imp_who == 0) { ehp -= imp_val; if (ehp < 0) ehp = 0; }
 	else { hp -= imp_val; if (hp < 0) hp = 0; }
-	imp_who = 2; hud_dirty = 1; if (!(sv.opt & OPT_CALM) && !replay) flash = 5;
+	if (imp_who && imp_val && !replay && !(sv.opt & OPT_CALM)) shake = 14;
+	imp_who = 2; hud_dirty = 1; if (!(sv.opt & OPT_CALM) && !replay) flash = 6;
 }
-static u16 presses(void) { u16 k; __asm__("di"); k = v_keys; v_keys = 0; __asm__("ei"); return k; }
 static const u8 made_of[11] = { SFX_HIT_SOFT, SFX_HIT_SHELL, SFX_HIT_METAL, SFX_HIT_GHOST, SFX_HIT_SOFT, SFX_HIT_STONE, SFX_HIT_WOOD, SFX_HIT_SHELL, SFX_HIT_SHELL, SFX_HIT_ICE, SFX_HIT_ICE };
 static u8 voice(u8 n) {                 /* every enemy cries out, and rings, in its own way */
 	if (cur_set > SET_WINTER) return n;
 	return n == SFX_GROWL ? SFX_CRY_MURK + cur_set : n == SFX_HIT ? made_of[cur_set] : n;
 }
-void frame_lite(void);
+static void vblank(void) {              /* send what changed, wait for the picture to end, read the pad */
+	static const s8 sh[14] = { 0, 1, -1, 1, -2, 2, -2, 3, -3, 3, -4, 4, -5, 5 }; static s16 hs[PIC_H]; u16 k; u8 y;
+	for (y = 0; y < ROWS; ++y) if (txt_dirty & (1 << y)) DMA_queueDma(DMA_VRAM, txt[y], A_WINDOW + ((18 + y) << 7), 40, 2);
+	txt_dirty = 0;
+	if (shake) { s16 v = sh[--shake]; for (y = 0; y < PIC_H; ++y) hs[y] = v; VDP_setHorizontalScrollTile(BG_B, 0, hs, PIC_H, DMA_QUEUE); }
+	SYS_doVBlankProcess();
+	k = JOY_readJoypad(JOY_1); pressed = k & ~keys; keys = k;
+}
+static void wait_frames(u8 n) { while (n--) vblank(); }
+void frame_lite(void) {                 /* the clock keeps ticking, the animation holds still */
+	vblank(); if (pressed & KEY_START) pressed |= KEY_B;
+}
+volatile u8 test_tune, test_fx;           /* the tests write a number here to hear one tune or effect */
 void frame(void) {
-	u8 i;
-	SMS_saveROMBank();
-	SMS_waitForVBlank();
-	if (SMS_queryPauseRequested()) {
-		SMS_resetPauseRequest();
-		if (!in_pause) { in_pause = raw_text = 1; BANKED(META_BANK, pause_menu()) raw_text = 0; redraw_rows(); while (keys) frame_lite(); in_pause = 0; }
+	vblank();
+	if (test_tune) { XGM2_setLoopNumber(-1); XGM2_play(mus_tab[test_tune]); test_tune = 0; }
+	if (test_fx) { if (test_fx == 255) XGM2_stop(); else sfx(test_fx); test_fx = 0; }
+	if ((pressed & KEY_START) && !in_pause && (run_on || game_state == 1)) {
+		in_pause = 1; memcpy(kept, txt, sizeof(txt)); pause_menu(); memcpy(txt, kept, sizeof(txt)); txt_dirty = 0x3FF;
+		while (keys) frame_lite(); pressed = 0; in_pause = 0;
 	}
-	keys = SMS_getKeysStatus(); pressed = presses();
-	v_fast = seen_now && (keys & KEY_B);
-	v_tick();
-	if (v_event) { sfx(voice(v_event & 0x7F)); if (v_event & 0x80) impact(); v_event = 0; }
-	if (flash) {
-		--flash;
-		if (flash == 4 && !v_palf) {    /* one step brighter, not a white-out: gentle on the eyes */
-			const u8 *p = set_pal[cur_set]; u8 c;
-			for (i = 0; i < 16; ++i) { c = shade(p[i], 0); if ((c & 0x03) != 0x03) c += 0x01; if ((c & 0x0C) != 0x0C) c += 0x04; if ((c & 0x30) != 0x30) c += 0x10; v_pal[i] = c; }
-			v_palf = 1;
-		}
-		if (flash == 0) set_pal_level(3);
-	}
+	if (v_event) { u8 e = v_event; v_event = 0; sfx(voice(e & 0x7F)); if (e & 0x80) impact(); }
+	if (flash) { --flash; if (flash == 5) light(bright + 2); else if (flash == 2) light(bright + 1); else if (!flash) light(bright); }
 	sprites();
 	if (hud_dirty) hud();
-	SMS_restoreROMBank();
-}
-void frame_lite(void) {                 /* the clock keeps ticking, the animation holds still */
-	SMS_waitForVBlank(); keys = SMS_getKeysStatus(); pressed = presses();
-	if (SMS_queryPauseRequested()) { SMS_resetPauseRequest(); pressed |= KEY_B; }
+	v_fast = seen_now && (keys & KEY_B);
+	v_tick();                           /* last: it uses up what is left of the frame */
 }
 void wait(u8 n) { if (replay) return; while (n--) { frame(); if ((keys & KEY_B) && n > 2) n -= 2; } }
 static void watch(u8 set, u8 clip) { seen_now = (seen[set] >> clip) & 1; seen[set] |= 1u << clip; }
 
 /* ------------------------------------------------------------------ animation control */
-static void fade_out(void) { u8 l = bright; flash = 0; while (l) { set_pal_level(--l); wait(2); } }
-void fade_in(void) { u8 l; if (replay) return; for (l = 1; l < 4; ++l) { set_pal_level(l); wait(3); } }
+static void fade_out(void) { flash = 0; while (bright) { light(--bright); frame(); } }
+void fade_in(void) { if (replay) return; while (bright < 7) { light(++bright); wait(2); } }
 static void finish(void) { while (v_state != V_DONE) frame(); }
 void to_hub(u8 target) {         /* leave the idle loop at the very next frame, landing on the action pose */
-	u16 x;
 	if (replay) return;
 	if (!looping) { finish(); return; }
-	v_stop = 1; finish(); looping = 0;
-	if (exit_base == NONE) return;
-	if (cur_set >= SET_JUN0 && cur_set <= SET_JUN3) x = set_exit_tab[exit_base + (((cur_idle << 2) + v_frame) * 3) + target];
-	else x = set_exit_tab[exit_base + v_frame];
-	if (x != NONE) { v_start(x, 0); finish(); }
+	v_goto(target); finish(); looping = 0;
 }
-void idle(void) { if (looping || held || replay) return; finish(); v_start(set_clip[cur_set][cur_set >= SET_JUN0 && cur_set <= SET_JUN3 ? CL_LEFT + cur_idle : CL_IDLE], 1); looping = 1; }
+void idle(void) { if (looping || held || replay) return; finish(); v_start(set_clip[cur_set][cur_set >= SET_JUN0 && cur_set <= SET_JUN3 ? CL_LEFT + cur_idle : CL_IDLE]); looping = 1; }
 void scene(u8 set, u8 snap) {    /* cut to another set: snap 0 = resting pose, 1 = entrance */
 	held = 0; if (replay) { cur_set = set; return; }
 	fade_out();  if (looping) { v_stop = 1; } finish(); looping = 0;
 	tint = set <= SET_WINTER ? (phase && set == SET_WINTER ? 6 : trait ? trait : look) : set == SET_STAIRS && zone == 3 ? TR_FROZEN : 0;
-	cur_set = set; cur_idle = 0; exit_base = set_exit[set];
-	set_pal_level(0); while (v_palf) ;
+	cur_set = set; cur_idle = 0;
+	set_pal_level(0); hide_sprites();
 	if (set >= SET_JUN0 && set <= SET_JUN3) cur_idle = snap;
-	{ SMS_saveROMBank(); v_load(set_snap[set][snap]); SMS_restoreROMBank(); }
+	v_load(set, snap); new_air();
 }
 void act(u8 clip) {
 	u8 dim = (sv.opt & OPT_CALM) && cur_set <= SET_WINTER && clip != CL_CHARGE && clip != CL_DIE;
 	if (replay) { impact(); held = clip == CL_DIE || clip == CL_FINISH || cur_set == SET_CHEST || cur_set == SET_BLADES || cur_set == SET_RESCUE; return; }
-	watch(cur_set, clip); to_hub(0); if (dim) set_pal_level(2); v_start(set_clip[cur_set][clip], 0); finish(); if (dim) set_pal_level(3);
+	watch(cur_set, clip); to_hub(0); if (dim) set_pal_level(2); v_start(set_clip[cur_set][clip]); finish(); if (dim) set_pal_level(3);
 	held = clip == CL_DIE || clip == CL_FINISH || cur_set == SET_CHEST || cur_set == SET_BLADES || cur_set == SET_RESCUE; }
 void show(u8 set) { scene(set, 0); idle(); fade_in(); }
 
 void one_shot(u8 set, u8 snap) {
 	scene(set, snap); if (replay) return;
-	watch(set, CL_ACT); v_start(set_clip[set][CL_ACT], 0);
-	set_pal_level(2); wait(2); set_pal_level(3); finish();
+	watch(set, CL_ACT); v_start(set_clip[set][CL_ACT]);
+	fade_in(); finish();
 }
 /* the companion leaps at the enemy and back */
 static void leap(void) {
 	u8 i; if (replay) return;
-	sfx(SFX_ALLY); for (i = 1; i < 11; ++i) { ally_dx = i << 3; ally_dy = ally == ALLY_WISP ? 0 - i : 0 - (i < 6 ? i << 2 : (11 - i) << 2) - i; a_pose = 1 + (i >> 2); a_tick = 7; wait(1); }
+	sfx(SFX_ALLY); for (i = 1; i < 11; ++i) { ally_dx = i * 10; ally_dy = ally == ALLY_WISP ? 0 - i : 0 - (i < 6 ? i << 2 : (11 - i) << 2) - i; a_pose = 1 + (i >> 2); a_tick = 7; wait(1); }
 	a_pose = 4;
 }
-static void leap_back(void) { u8 i; if (replay) return; for (i = 9; i; --i) { ally_dx = i << 3; ally_dy = 0 - i; a_pose = 0; wait(1); } ally_dx = ally_dy = 0; }
+static void leap_back(void) { u8 i; if (replay) return; for (i = 9; i; --i) { ally_dx = i * 10; ally_dy = 0 - i; a_pose = 0; wait(1); } ally_dx = ally_dy = 0; }
 static void retint(void) { if (replay) return; tint = 6; set_pal_level(3); }
 static void tonic_scene(void) { one_shot(SET_TONIC, 0); }
 static void enter_fight(u8 set) {
 	scene(set, 1); game_state = 4; hud(); if (replay) return;
 	watch(set, CL_APPEAR);
-	v_start(set_clip[set][CL_APPEAR], 0); set_pal_level(1); wait(4); set_pal_level(2); wait(4); set_pal_level(3); finish();
+	v_start(set_clip[set][CL_APPEAR]); fade_in(); finish();
 	idle();
 }
 static void back_to_fight(u8 set) { scene(set, 0); idle(); fade_in(); }
 
-void loop_scene(u8 set) { scene(set, 0); if (replay) return; watch(set, CL_ACT); v_start(set_clip[set][CL_ACT], 1); looping = 1; fade_in(); }
+void loop_scene(u8 set) { scene(set, 0); if (replay) return; watch(set, CL_ACT); v_start(set_clip[set][CL_ACT]); looping = 1; fade_in(); }
 
 /* ------------------------------------------------------------------ dialogue & menus */
 #define TX 1
-#define TW 30
-static char sb[240];
+#define TW 36
+static char sb[420];
 void para(u8 y, const char *s, u8 rows) { /* wrapped text at once, no typing */
-	static char pb[130]; u8 n = fetch(pb, s, 128), i = 0, k, st;
+	static char pb[202]; u8 n = fetch(pb, s, 200), i = 0, k, st;
 	while (rows-- && i < n) {
 		st = i; for (k = i; k < n && pb[k] != '\n'; ++k) ;
-		if (k - st > 30) { k = st + 30; while (pb[k] != ' ') --k; }
+		if (k - st > TW) { k = st + TW; while (pb[k] != ' ') --k; }
 		put_at(1, y++, pb + st, k - st); i = k + 1;
 	}
 }
 static void status(void) {              /* afflictions, on the row above the menu */
-	char *e = tb; u8 i; for (i = 0; i < 30; ++i) tb[i] = ' '; tb[30] = 0;
+	char *e = tb;
 	if (st_poison) { e += fetch(e, T("Poison "), 9); e = num(e, st_poison); *e++ = ' '; *e++ = ' '; }
 	if (st_burn) { e += fetch(e, T("Burning "), 9); e = num(e, st_burn); *e++ = ' '; *e++ = ' '; }
 	if (st_acid) e += fetch(e, T("Acid  "), 9);
 	if (st_dark) e += fetch(e, T("Snuffed  "), 9);
 	if (st_frost) e += fetch(e, T("Frozen"), 9);
-	*e = 0; put_at(1, 19, tb, 30);
+	*e = 0; put_at(1, 19, tb, TW);
 }
 static const char *last_s;
 void say(const char *s) {        /* word-wrapped typewriter; '%' number, '~' name; pages of 4 rows */
-	u8 x = 0, y = 0, n, i, fast = sv.opt & OPT_INSTANT, an = 0; char *d = sb; const char *p, *w; SMS_saveROMBank();
+	u8 x = 0, y = 0, n, i, fast = sv.opt & OPT_INSTANT, an = 0; char *d = sb; const char *p, *w;
 	last_s = s; if (replay) return; if (keys & KEY_B) fast = 1;
-	p = reach(s);
-	for (;;) {                          /* expand into RAM first: the bank window is busy during playback */
+	p = s;
+	for (;;) {                          /* put the numbers in */
 		i = *p++;
 		if (!i) break;
 		if (i == '%') d = num(d, arg_n[an++]);
 		else if (i == '~') d += fetch(d, arg_s, 30);
 		else *d++ = i;
 	}
-	*d = 0; w = sb; SMS_restoreROMBank();
+	*d = 0; w = sb;
 	clear_rows(16, 8);
 	while (*w) {
 		if (*w == '\n') { x = 0; ++y; ++w; continue; }
@@ -279,7 +242,7 @@ void say(const char *s) {        /* word-wrapped typewriter; '%' number, '~' nam
 		if (x + n > TW) { x = 0; ++y; }
 		if (y > 3) {
 			i = 0;
-			do { frame(); ++i; put(30, 19, (i & 16) ? "<" : " "); } while (!(pressed & (KEY_A | KEY_B)));
+			do { frame(); ++i; put(36, 19, (i & 16) ? "<" : " "); } while (!(pressed & (KEY_A | KEY_B)));
 			clear_rows(16, 4); y = 0; fast = sv.opt & OPT_INSTANT;
 		}
 		for (i = 0; i < n; ++i) {
@@ -292,13 +255,13 @@ void say(const char *s) {        /* word-wrapped typewriter; '%' number, '~' nam
 void ok(void) {
 	u8 i = 0; if (replay) return;
 	idle();
-	do { frame(); ++i; put(15, 23, (i & 16) ? "<" : " "); } while (!(pressed & (KEY_A | KEY_B)));
-	put(15, 23, " "); sfx(SFX_CURSOR);
+	do { frame(); ++i; put(18, 23, (i & 16) ? "<" : " "); } while (!(pressed & (KEY_A | KEY_B)));
+	put(18, 23, " "); sfx(SFX_CURSOR);
 }
 void ok_still(void) {            /* like ok(), for clips that hold their last picture */
 	u8 i = 0; if (replay) return;
-	do { frame(); ++i; put(15, 23, (i & 16) ? "<" : " "); } while (!(pressed & (KEY_A | KEY_B)));
-	put(15, 23, " "); sfx(SFX_CURSOR);
+	do { frame(); ++i; put(18, 23, (i & 16) ? "<" : " "); } while (!(pressed & (KEY_A | KEY_B)));
+	put(18, 23, " "); sfx(SFX_CURSOR);
 }
 /* resuming: the choices made since the last save are played back unseen, then the picture and the question return */
 static void replay_show(void) {
@@ -315,14 +278,42 @@ u8 menu(u8 n) {
 		menu_sel = sel;
 		if (dirty) {
 			if (sel < top) top = sel; if (sel > top + 3) top = sel - 3;
-			for (i = 0; i < 4 && i < n; ++i) { put_at(1, 20 + i, i + top == sel ? ">" : " ", 1); fetch(tb, mitem[i + top], 28); put_at(3, 20 + i, tb, 28); }
+			for (i = 0; i < 4 && i < n; ++i) { put_at(1, 20 + i, i + top == sel ? ">" : " ", 1); put_at(3, 20 + i, mitem[i + top], 34); }
 			dirty = 0;
 		}
 		frame();
-		if (pressed & PORT_A_KEY_UP) { sel = sel ? sel - 1 : n - 1; dirty = 1; }
-		if (pressed & PORT_A_KEY_DOWN) { sel = sel + 1 == n ? 0 : sel + 1; dirty = 1; }
+		if (pressed & BUTTON_UP) { sel = sel ? sel - 1 : n - 1; dirty = 1; }
+		if (pressed & BUTTON_DOWN) { sel = sel + 1 == n ? 0 : sel + 1; dirty = 1; }
 		if (dirty) sfx(SFX_CURSOR);
 		if (pressed & (KEY_A | KEY_B)) { sfx(SFX_OK); in_menu = 0; clear_rows(20, 4); rp_log(sel); return sel; }
 	}
 }
 
+
+/* ------------------------------------------------------------------ power on */
+static void engine_init(void) {
+	u16 x, y, i, m[64];
+	VDP_setEnable(FALSE); DMA_initEx(48, 0, 1024);
+	VDP_setScreenWidth320(); VDP_setPlaneSize(64, 32, FALSE);
+	VDP_setBGAAddress(A_PAGE0); VDP_setBGBAddress(A_PAGE0); VDP_setWindowAddress(A_WINDOW); VDP_setHScrollTableAddress(A_HSCROLL); VDP_setSpriteListAddress(A_SPRITES);
+	VDP_setScrollingMode(HSCROLL_TILE, VSCROLL_PLANE); VDP_setBackgroundColor(0);
+	DMA_doVRamFill(0, 0, 0, 1); VDP_waitDMACompletion();            /* 0 = all 64 KB */
+	VDP_setWindowFullScreen();
+	for (i = 0; i < 48; ++i) cram[i] = 0;
+	PAL_setColors(0, cram, 48, CPU); PAL_setColors(48, ui_pal, 16, CPU);
+	VDP_loadTileData((const u32 *)ui_font, T_FONT, 96, CPU);
+	VDP_loadTileData((const u32 *)ui_panel, T_PANEL, PANEL_N > 44 ? 44 : PANEL_N, CPU);
+	if (PANEL_N > 44) VDP_loadTileData((const u32 *)ui_panel + 44 * 8, T_PANEL2, PANEL_N - 44, CPU);
+	VDP_loadTileData((const u32 *)ui_motes, T_MOTE, 12, CPU);
+	for (x = 0; x < 64; ++x) m[x] = BLANK;
+	for (y = 0; y < 28; ++y) VDP_setTileMapData(A_WINDOW, m, y << 6, 64, 2, CPU);
+	for (y = 0; y < ROWS; ++y) {        /* the stone panel under the text sits on both pages */
+		for (x = 0; x < 64; ++x) { i = x < 40 ? ui_map[y * 40 + x] : 0; m[x] = 0x6000 | (i < 44 ? T_PANEL + i : T_PANEL2 + i - 44); }
+		VDP_setTileMapData(A_PAGE0, m, (18 + y) << 6, 64, 2, CPU); VDP_setTileMapData(A_PAGE1, m, (18 + y) << 6, 64, 2, CPU);
+	}
+	for (y = 0; y < ROWS; ++y) for (x = 0; x < 40; ++x) txt[y][x] = BLANK;
+	v_init(); SYS_setVIntCallback(v_vint);
+	JOY_setSupport(PORT_1, JOY_SUPPORT_6BTN);
+	XGM2_setFMVolume(80); XGM2_setPSGVolume(80);       /* leave the effects some room */
+	hide_sprites(); VDP_setEnable(TRUE); SYS_doVBlankProcess();
+}

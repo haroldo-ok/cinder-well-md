@@ -1,4 +1,4 @@
-/* bank 2: every room, doors, walking, debts */
+/* every room, doors, walking, debts */
 #include "game.h"
 
 #include "content_tables.h"
@@ -130,13 +130,13 @@ SHARED u8 pick_door(void) {
 		clear_rows(21, 2);
 		if (crack) put_t(1, 21, T("A draught. This wall is hollow")); else if (robbed) put_t(1, 21, T("Something is following you.")); else if (debt == 1) put_t(1, 21, T("You hear dice."));
 		if (crack) put_t(1, 22, T("Up: feel for a way through")); else put_t(1, 22, T("Left/right: hold up the lamp"));
-		put_t(1, 23, T("Button 1: go in"));
+		put_t(1, 23, T("A: go in"));
 		o = sel;
 		do {
 			frame(); menu_sel = sel;
-			if (pressed & PORT_A_KEY_LEFT) sel = sel ? sel - 1 : 2;
-			if (pressed & PORT_A_KEY_RIGHT) sel = sel == 2 ? 0 : sel + 1;
-			if ((pressed & PORT_A_KEY_UP) && crack) { sfx(SFX_CREAK); in_menu = 0; o = crack; been |= 2 << zone; return o; }
+			if (pressed & BUTTON_LEFT) sel = sel ? sel - 1 : 2;
+			if (pressed & BUTTON_RIGHT) sel = sel == 2 ? 0 : sel + 1;
+			if ((pressed & BUTTON_UP) && crack) { sfx(SFX_CREAK); in_menu = 0; o = crack; been |= 2 << zone; return o; }
 			if (pressed & (KEY_A | KEY_B)) { sfx(SFX_OK); in_menu = 0; return force_room ? force_room - 1 : door[sel]; }
 		} while (sel == o);
 		sfx(SFX_WHOOSH); to_hub(sel); cur_idle = sel; idle();

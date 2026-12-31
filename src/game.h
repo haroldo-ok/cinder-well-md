@@ -1,6 +1,5 @@
-/* shared by the fixed code (main.c) and the two switchable code banks (rooms.c, meta.c).
- * Rule: everything in the fixed area that touches slot 2 puts the caller's bank back before returning.
- * T("...") strings go to the text banks (tools/text.py). -DHOST builds the same logic for the PC bot. */
+/* shared by main.c, rooms.c and meta.c.
+ * On the Mega Drive there are no banks: BANKED is a plain call and T("...") a plain string. -DHOST builds the same logic for the PC bot. */
 #ifndef GAME_H
 #define GAME_H
 #ifdef HOST
@@ -8,10 +7,10 @@
 #define BANKED(b, call) { call; }
 #define SHARED static
 #else
-#include "SMSlib.h"
-#include "PSGlib.h"
+#include <genesis.h>
 #include "video.h"
-#define BANKED(b, call) { u8 _bk = SMS_getROMBank(); SMS_mapROMBank(b); call; SMS_mapROMBank(_bk); }
+#define T(x) x
+#define BANKED(b, call) { call; }
 #define SHARED
 #endif
 #include "video_data.h"
@@ -19,8 +18,9 @@
 #include "content.h"      /* made from game/ */
 #define ROOMS_BANK 2
 #define META_BANK 3
-#define KEY_A PORT_A_KEY_1
-#define KEY_B PORT_A_KEY_2
+#define KEY_A (BUTTON_A | BUTTON_C)
+#define KEY_B BUTTON_B
+#define KEY_START BUTTON_START
 
 #ifdef HOST
 #pragma pack(push, 1)
@@ -67,7 +67,7 @@ extern const char *const gone[]; extern const u8 try_room[];
 extern u8 look, ally, ally_t, tam, borrowed, guide, rush, fctx, stage, phase, run_on, replay, fight_on, gstep; extern s16 emax;
 extern char seed[5];
 extern u8 door[3], hintv[3], crack, force_room;
-extern u8 game_state, in_menu, menu_sel, m_id, held;
+extern u8 game_state, held; extern volatile u8 in_menu, menu_sel, m_id;
 extern u16 rnd_s, arg_n[3], score; extern const char *arg_s;
 extern const char *mitem[10]; extern const u8 *menu_data;
 extern u8 imp_who; extern s16 imp_val; extern s16 ehp;
@@ -93,6 +93,6 @@ void say(const char *s); void ok(void); void ok_still(void); u8 menu(u8 n);
 void save(void); void save_run(void); void drop_run(void); u8 load_run(void); void reboot(void);
 u8 pct(u8 p); u8 skill(u8 base, u8 per); void heal(u8 n); void harm(u8 n); void add_oil(u8 n); u16 add_gold(u8 n); void lose_max(u8 n); void tell(const char *s); u8 alive(void); void add_tonic(void);
 u8 give_relic(void); void take_relic(u8 r); u8 kindness(void); void learn(void); u8 fight(u8 e, u8 elite); void find_page(u8 p); u8 vow_pct(void); u8 pick_n(u8 n); void join(u8 who); void after_fight(void); void abandon(void); u8 rp_menu(u8 *out); void rp_log(u8 v);
-u8 rp_skip(void);
+u8 rp_skip(void); void hide_sprites(void);
 #endif
 #endif

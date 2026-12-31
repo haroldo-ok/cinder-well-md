@@ -1,11 +1,11 @@
-// Offline SDF raymarcher producing the prerendered footage of CINDERWELL.
+// Offline SDF raymarcher producing the prerendered footage of CINDERWELL (Mega Drive version: 320x144, relief, metal, weathering).
 // usage: render set clip nframes out.raw [only_frame]
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#define W 256
-#define H 112
+#define W 320
+#define H 144
 #define SS 2
 #define TAU 6.2831853f
 typedef struct{float x,y,z;}v3;
@@ -486,30 +486,39 @@ static R map(v3 p){
 typedef struct{v3 a,e;float s;float rimk;}MT;
 static float brick(float u,float v,float bw,float bh,float*id){float row=floorf(v/bh);u+=.5f*bw*(((int)row)&1);float c=floorf(u/bw);float fu=u/bw-c,fv=v/bh-row;*id=h1(row*17.3f+c*5.1f+3);
  float m=mn(mn(fu,1-fu)*bw,mn(fv,1-fv)*bh);return ss(.0f,.055f,m);}
+// four hundred years of damp: every stone its own hue, a few cracked, moss in the joints
+static v3 weather(v3 a,float u,float v,float id,float b,int fl){
+ float g=noise(V(u*9,v*9,3)),s=noise(V(u*2.1f,v*1.6f,7));
+ a=mul(a,.80f+.40f*g);a=mul(a,.78f+.44f*s);
+ float h=h1(id*91.f);a=had(a,V(1+.16f*(h-.5f),1,1-.16f*(h-.5f)));
+ if(h1(id*37.f)>.62f){float c=fabsf(noise(V(u*3.4f+id*9,v*3.4f,11))-.5f);a=mul(a,.45f+.55f*ss(.0f,.035f,c));}
+ if(ZONE<=1){float mo=ss(.52f,.78f,noise(V(u*1.3f,v*1.3f,19))+.22f*(1-b)+(fl?0:.16f*cl(1-v,0,1)));a=mixv(a,mul(ZONE?V(.12f,.42f,.26f):V(.17f,.33f,.12f),.7f+.6f*g),mo*.62f);}
+ if(ZONE==2){float so=ss(.5f,.8f,noise(V(u*1.1f,v*1.5f,23)));a=mul(a,1-.45f*so);}
+ return a;}
 static MT material(int m,v3 p,v3 n,v3 vd){MT t={{.5,.5,.5},{0,0,0},0,0};float f=cl(-dot(n,vd),0,1);
  static const v3 stoneA[3]={{.42f,.42f,.56f},{.3f,.5f,.46f},{.5f,.3f,.27f}};
  v3 sa=stoneA[ZONE>2?0:ZONE];
  switch(m){
  case M_WALL:{float id,b;float u=fabsf(n.x)>.7f?p.z:p.x,v=p.y;if(SET==S_WALK0||SET==S_WALK1){u=p.z;v=(p.y>1.3f)?1.3f+1.75f*atan2f(p.y-1.3f,fabsf(p.x)):p.y;}
    if(SET==S_TITLE||SET==S_STAIRS){u=atan2f(p.y,p.x)*2.6f*1.0f;v=p.z;}
-   {int wl=SET==S_TITLE||SET==S_STAIRS;if(wl){v-=floorf(v/2.4f)*2.4f;}if(SET==S_WALK0||SET==S_WALK1)u-=floorf(u/3.2f)*3.2f;b=brick(u,v,wl?1.021f:SET>=S_WALK0&&SET<=S_WALK3?1.0667f:.95f,wl?.6f:.48f,&id);}t.a=mul(sa,(.55f+.5f*id)*(.3f+.7f*b));}break;
- case M_FLOOR:{float id;if(SET>=S_WALK0&&SET<=S_WALK3)p.z-=floorf(p.z/3.2f)*3.2f;float b=brick(p.x,p.z,1.1f,.8f,&id);if(SET==S_WALK2)b=brick(p.x,p.z,1,.8f,&id);t.a=mul(sa,(.6f+.45f*id)*(.35f+.65f*b));if(ZONE==3)t.a=mul(SET==S_DAWN?mixv(V(.55f,.6f,.72f),V(.22f,.5f,.16f),act*ss(.2f,.6f,noise(mul(p,1.7f))+.25f*act)):V(.25f,.36f,.3f),.7f+.5f*noise(mul(p,2)));}break;
+   {int wl=SET==S_TITLE||SET==S_STAIRS;if(wl){v-=floorf(v/2.4f)*2.4f;}if(SET==S_WALK0||SET==S_WALK1)u-=floorf(u/3.2f)*3.2f;b=brick(u,v,wl?1.021f:SET>=S_WALK0&&SET<=S_WALK3?1.0667f:.95f,wl?.6f:.48f,&id);}t.a=weather(mul(sa,(.6f+.5f*id)*(.22f+.78f*b)),u,v,id,b,0);}break;
+ case M_FLOOR:{float id;if(SET>=S_WALK0&&SET<=S_WALK3)p.z-=floorf(p.z/3.2f)*3.2f;float b=brick(p.x,p.z,1.1f,.8f,&id);if(SET==S_WALK2)b=brick(p.x,p.z,1,.8f,&id);t.a=weather(mul(sa,(.62f+.45f*id)*(.25f+.75f*b)),p.x,p.z,id,b,1);if(ZONE==3)t.a=mul(SET==S_DAWN?mixv(V(.55f,.6f,.72f),V(.22f,.5f,.16f),act*ss(.2f,.6f,noise(mul(p,1.7f))+.25f*act)):V(.25f,.36f,.3f),.7f+.5f*noise(mul(p,2)));}break;
  case M_ROCK:if(ZONE==3){t.a=V(.10f,.12f,.24f);break;}t.a=mul(V(.42f,.24f,.24f),.6f+.7f*noise(mul(p,2.5f)));t.e=V(.10f*mx(0,1.2f-p.y),.02f*mx(0,1.2f-p.y),0);break;
  case M_WATER:{float w=sinf(p.x*2.2f+sinf(p.z*3)*1.2f)*sinf(p.z*5+sinf(p.x*1.3f));t.a=V(.08f,.28f,.27f);t.s=.7f;t.e=mul(V(.05f,.4f,.36f),ss(.55f,.95f,w)*.5f*cl(1.3f-fabsf(p.x)*.22f,0,1));}break;
  case M_LAVA:{float c=fabsf(noise(mul(p,1.5f))-.5f)*2+.35f*fabsf(noise(mul(p,3.3f))-.5f);float g=ss(.26f,.03f,c);t.a=V(.22f,.13f,.14f);t.e=add(mul(V(1.5f,.42f,.05f),g),mul(V(1.f,.8f,.2f),g*g*g));if(SET>=S_RELIC0){t.a=V(.5f,.08f,.04f);t.e=mul(t.e,1.2f);t.rimk=.7f;}}break;
  case M_FIRE:t.a=V(0,0,0);t.e=f>.72f?V(3.2f,2.9f,1.3f):f>.42f?V(3.f,1.55f,.22f):V(1.9f,.45f,.06f);break;
  case M_BLUEFIRE:t.a=V(0,0,0);t.e=f>.7f?V(2.2f,3.2f,3.2f):f>.4f?V(.3f,1.9f,2.6f):V(.1f,.6f,1.7f);break;
  case M_SLIME:t.a=V(.1f,.46f,.1f);t.s=1.1f;t.rimk=1.5f;t.e=mul(V(.12f,.5f,.05f),powf(1-f,1.5f)*.8f+.12f+chg*.3f);break;
- case M_BONE:t.a=V(.9f,.84f,.66f);t.s=.15f;t.rimk=.5f;break;
+ case M_BONE:t.a=mul(V(.92f,.84f,.63f),.74f+.36f*noise(mul(p,5.f)));t.s=.15f;t.rimk=.5f;break;
  case M_EYER:t.e=V(3.f,.3f,.1f);if(f>.8f)t.e=V(3,1.7f,.7f);break;
- case M_CHITIN:t.a=V(.3f,.2f,.36f);t.s=.9f;t.rimk=1.4f;if(p.z>.5f&&fabsf(p.x)<.25f&&p.y>1.5f)t.a=V(.8f,.16f,.1f);break;
- case M_STEEL:t.a=V(.6f,.64f,.74f);t.s=1.1f;t.rimk=.9f;break;
+ case M_CHITIN:t.a=mul(V(.3f,.2f,.38f),.7f+.5f*noise(mul(p,6.f)));t.s=.9f;t.rimk=1.4f;if(p.z>.5f&&fabsf(p.x)<.25f&&p.y>1.5f)t.a=V(.8f,.16f,.1f);break;
+ case M_STEEL:{float k=.80f+.30f*noise(V(p.x*7,p.y*2.2f,p.z*7));if(noise(mul(p,3.1f))>.70f)k*=.8f;t.a=mul(V(.42f,.46f,.56f),k);t.s=1.3f;t.rimk=.9f;}break;
  case M_DARKSTEEL:t.a=V(.24f,.25f,.32f);t.s=.8f;t.rimk=.8f;break;
- case M_CLOTHR:t.a=V(.72f,.12f,.12f);t.rimk=.5f;break;
- case M_CLOTHB:t.a=V(.2f,.24f,.46f);t.rimk=1.3f;break;
- case M_CLOTHG:t.a=V(.24f,.46f,.28f);t.rimk=.9f;break;
+ case M_CLOTHR:t.a=mul(V(.74f,.11f,.12f),.72f+.4f*noise(V(p.x*9,p.y*2.5f,p.z*9)));t.rimk=.5f;break;
+ case M_CLOTHB:t.a=mul(V(.2f,.24f,.48f),.72f+.45f*noise(V(p.x*8,p.y*2.f,p.z*8)));t.rimk=1.3f;break;
+ case M_CLOTHG:t.a=mul(V(.22f,.46f,.27f),.68f+.5f*noise(V(p.x*8,p.y*2.f,p.z*8)));t.rimk=.9f;break;
  case M_VOID:t.a=V(.02f,.02f,.03f);break;
- case M_FLESH:t.a=V(.66f,.27f,.42f);t.s=.7f;t.rimk=1.f;break;
+ case M_FLESH:t.a=mul(V(.68f,.25f,.4f),.7f+.5f*noise(mul(p,6.f)));t.s=.7f;t.rimk=1.f;break;
  case M_IRIS:{v3 q=sub(p,V(0,1.65f+.1f*sinf(PH),-lun*1.9f+hurt*.5f));v3 g=norm(ry(rx(q,.08f*cosf(PH)),.1f*sinf(PH)));float a=sqrtf(g.x*g.x+g.y*g.y);if(g.z>0)a=2;t.s=1.4f;
    if(a<.15f+.05f*atk||(fabsf(g.x)<.055f&&a<.36f))t.a=V(.02f,.0f,.03f);else if(a<.42f){float k=.7f+.4f*sinf(atan2f(g.y,g.x)*12);t.a=mul(V(.95f,.75f,.1f),k);t.e=mul(V(1.f,.5f,.05f),.35f*k+chg+atk);}else if(a<.47f)t.a=V(.35f,.12f,.1f);
    else{float vn=fabsf(sinf(atan2f(g.y,g.x)*6+3*noise(mul(g,5))));t.a=vn<.16f?V(.85f,.25f,.25f):V(.9f,.86f,.82f);}}break;
@@ -543,14 +552,20 @@ typedef struct{v3 p,c;float k;}LT;static LT L[4];static int nL;static v3 rimC,am
 static v3 trace(v3 ro,v3 rd,v3*glow){float t=.3f;R r={0,0};int i;float tm=26;
  for(i=0;i<130;i++){r=map(add(ro,mul(rd,t)));if(r.d<.0022f*t)break;t+=r.d*.9f;if(t>tm)break;}
  *glow=V(0,0,0);
- if(t>tm){if(SET==S_DAWN){v3 d=norm(rd);float y=d.y;v3 nt=mixv(V(.05f,.06f,.2f),V(.16f,.1f,.3f),ss(.25f,-.05f,y));v3 dy=mixv(V(.25f,.4f,.75f),V(1.3f,.55f,.35f),ss(.3f,-.02f,y));v3 c=mixv(nt,dy,act);float m=len(sub(d,norm(V(-.12f,-.16f+.27f*act,1))));if(m<.1f)c=V(3.f,2.3f,1.1f);else c=add(c,mul(V(1.2f,.6f,.2f),act*expf(-m*5.f)));return c;}if(ZONE==4&&SET<=S_WINTER){v3 d=norm(rd);float a=sinf(d.x*7+2*sinf(d.x*3))*.5f+.5f;return add(fogC,mul(V(.05f,.35f,.3f),ss(.02f,.14f,d.y)*(1-ss(.16f,.34f,d.y))*a));}if(ZONE==3){v3 m=sub(norm(rd),norm(V(-.42f,.2f,1)));float d=len(m);v3 c=mixv(V(.05f,.06f,.2f),V(.16f,.1f,.3f),ss(.25f,-.05f,rd.y));if(d<.075f){c=V(2.f,1.9f,1.5f);if(noise(mul(m,40))>.6f)c=V(1.4f,1.35f,1.1f);}else{float sx=floorf(rd.x*90),sy=floorf(rd.y*90);if(rd.y>0&&h1(sx*7.7f+sy*113.f)>.988f)c=V(1.1f,1.1f,1.2f);}return c;}return fogC;}
+ if(t>tm){if(SET==S_DAWN){v3 d=norm(rd);float y=d.y;v3 nt=mixv(V(.05f,.06f,.2f),V(.16f,.1f,.3f),ss(.25f,-.05f,y));v3 dy=mixv(V(.25f,.4f,.75f),V(1.3f,.55f,.35f),ss(.3f,-.02f,y));v3 c=mixv(nt,dy,act);float m=len(sub(d,norm(V(-.12f,-.16f+.27f*act,1))));if(m<.1f)c=V(3.f,2.3f,1.1f);else c=add(c,mul(V(1.2f,.6f,.2f),act*expf(-m*5.f)));return c;}if(ZONE==4&&SET<=S_WINTER){v3 d=norm(rd);float a=sinf(d.x*7+2*sinf(d.x*3))*.5f+.5f;return add(fogC,mul(V(.05f,.35f,.3f),ss(.02f,.14f,d.y)*(1-ss(.16f,.34f,d.y))*a));}if(ZONE==3){v3 m=sub(norm(rd),norm(V(-.42f,.2f,1)));float d=len(m);v3 c=mixv(V(.05f,.06f,.2f),V(.16f,.1f,.3f),ss(.25f,-.05f,rd.y));if(d<.075f){c=V(2.f,1.9f,1.5f);if(noise(mul(m,40))>.6f)c=V(1.4f,1.35f,1.1f);}else{float sx=floorf(rd.x*230),sy=floorf(rd.y*230),q=h1(sx*7.7f+sy*113.f);if(rd.y>0&&q>.994f)c=mul(V(1.1f,1.1f,1.25f),q>.9975f?1.f:.45f);}return c;}return fogC;}
  v3 p=add(ro,mul(rd,t));v3 n=normal(p);MT m=material(r.m,p,n,rd);
  if(m.e.x+m.e.y>2.2f){*glow=m.e;return m.e;}
+ {float bk=r.m==M_WALL?.075f:r.m==M_FLOOR?.06f:r.m==M_ROCK?.10f:r.m==M_STONE?.06f:r.m==M_WOOD?.035f:r.m==M_SCALE?.05f:r.m==M_BONE?.02f:r.m==M_CLOTHR||r.m==M_CLOTHB||r.m==M_CLOTHG?.035f:r.m==M_FLESH?.05f:0;
+  if(bk>0){float e=.018f+.0025f*t;v3 l=V(.33f,.34f,.33f);float a0=dot(m.a,l);v3 g=V(dot(material(r.m,add(p,V(e,0,0)),n,rd).a,l)-a0,dot(material(r.m,add(p,V(0,e,0)),n,rd).a,l)-a0,dot(material(r.m,add(p,V(0,0,e)),n,rd).a,l)-a0);
+   g=mul(g,bk/(e*(a0+.08f))*.55f);g=sub(g,mul(n,dot(g,n)));float gl_=len(g);if(gl_>.8f)g=mul(g,.8f/gl_);n=norm(sub(n,g));}}
  float ao=0,sc=1;for(int k=1;k<=4;k++){float h=.09f*k;ao+=(h-map(add(p,mul(n,h))).d)*sc;sc*=.7f;}ao=cl(1-1.9f*ao,.15f,1);
  v3 c=had(m.a,mul(amb,ao*(.7f+.3f*n.y)));
  for(int k=0;k<nL;k++){v3 d=sub(L[k].p,p);float D=len(d);d=mul(d,1/D);float nd=dot(n,d);if(nd<=0)continue;float at=L[k].k/(1+.12f*D*D);if(at*nd<.01f)continue;float s=r.m!=M_SHIELD&&(k==0||L[k].k>2.5f)?shadow(p,d,D-.7f):1;
   v3 h=norm(sub(d,rd));float sp=m.s*powf(mx(dot(n,h),0),28)*1.3f;c=add(c,mul(had(add(m.a,V(sp,sp,sp)),L[k].c),at*nd*s));}
  float fr=powf(1-cl(-dot(n,rd),0,1),2.4f)*m.rimk;fr*=.35f+.65f*cl(n.x*.5f+n.y*.6f+.4f,0,1);c=add(c,mul(rimC,fr*ao*1.4f));
+ if(r.m==M_STEEL||r.m==M_DARKSTEEL||r.m==M_GOLD||r.m==M_BLADE||r.m==M_CHITIN){v3 q=sub(rd,mul(n,2*dot(n,rd)));float hz=ss(-.08f,.10f,q.y),up=ss(.1f,.9f,q.y);
+  v3 e=mixv(mul(amb,.35f),add(mul(amb,2.6f),mul(rimC,.35f)),hz);e=mixv(e,mul(amb,.9f),up);e=add(e,mul(L[0].c,L[0].k*.10f*ss(.35f,.95f,dot(norm(q),norm(sub(L[0].p,p))))));
+  v3 tn=r.m==M_GOLD?V(1.f,.72f,.25f):r.m==M_CHITIN?V(.35f,.3f,.45f):r.m==M_DARKSTEEL?V(.45f,.47f,.55f):V(.85f,.9f,1.f);c=add(c,mul(had(e,tn),ao*.9f));}
  c=add(c,m.e);*glow=mul(m.e,.6f);
  int bg=((SET<=S_WINTER||SET==S_JUN3||SET==S_WALK3)&&((r.m==M_ICE&&p.z>.55f)||r.m==M_ICEFLOOR)||r.m==M_WALL||r.m==M_FLOOR||r.m==M_ROCK||r.m==M_WATER||r.m==M_LAVA||r.m==M_STONE&&(SET!=S_GOLEM||fabsf(p.x)>2.7f&&p.z>1.2f));
  float fog=expf(-fogK*mx(t-3,0));c=add(mul(c,fog),mul(fogC,1-fog));if(bg)c=mul(c,SET<=S_WINTER?darkBg*(1-.88f*dim):SET>=S_BOOK&&SET<=S_MIRROR?.42f:(SET==S_VAULT||SET==S_KROOM||SET==S_RESCUE)?.45f:SET==S_DAWN?.95f:SET>=S_HERO0&&SET<S_RELIC0?.7f:SET>=S_RELIC0?.4f:SET<=S_BLADES?.5f:SET==S_TITLE?.8f:SET>=S_JUN0&&SET<=S_STAIRS?.62f:.7f);

@@ -1,301 +1,149 @@
 /* Prerendered-animation player.
  *
- * A clip is a chain of records. Each record = { hold, event, tile uploads, name-table cell changes }.
- * Uploads only ever touch slots that are not on screen, then the window's name table (kept in RAM) is
- * blitted whole inside VBlank, so every animation frame appears at once with no tearing. */
-#include "SMSlib.h"
-#include "PSGlib.h"
+ * A picture is a map of 40x18 numbers, each naming a tile in the scene's codebook. A clip is a chain of changes to that map.
+ * There are two whole pages of tiles in VRAM. Cell c of page p always owns tile p*720+c, so "what is in VRAM" is just two more maps:
+ * whatever differs from the wanted picture on the hidden page is unpacked and sent, a bit per frame, then the pages swap with one
+ * register write at the start of the vertical blank. Nothing ever tears, any picture can follow any other, and a clip can be
+ * abandoned half way. */
 #include "video.h"
-#include "video_data.h"
-#include "audio_data.h"
 
-__sfr __at 0xBF VDPC;
-__sfr __at 0xBE VDPD;
+extern const u8 video_bin[];
+volatile u8 v_clock;
+u8 v_fast, v_state, v_event, v_stop; u16 v_dbg_flips;
 
-volatile u8 v_busy, v_flip, v_palf, v_satf, v_clock;
-u8 v_pal[16], v_satn, v_saty[16], v_satx[32];
-volatile u16 v_keys; u8 v_fast; u8 v_mbank; u8 v_pal50; u16 v_ticks; static u8 five;
-u8 v_map[896];
-u8 v_up[1280];
-u8 v_state, v_event, v_stop, v_frame, v_shown;
-static u8 v_ev, v_loop, v_left, v_hold, v_curhold, v_timer, v_bank, v_bank0, v_n;
-static u8 *v_ptr, *v_ptr0;
-/* arguments of the assembly helpers */
-u8 *a_src, *a_slots; u8 a_cnt, a_hi;
-u8 *a_p, *a_e; u8 a_first; u16 a_last;
-u8 b_row, b_rows;
+enum { ST_DONE, ST_NEXT, ST_DRAW, ST_MAP, ST_WAIT, ST_FLIP };
+enum { K_LOOP, K_BACK, K_END, K_ENTRY };
 
-enum { ST_DONE, ST_NEXT, ST_UP, ST_WAIT, ST_FLIP };
+static u16 want[PIC_N], vram[2][PIC_N];                 /* palette << 13 | tile */
+u32 dr_buf[PIC_N * 8]; u16 dr_in[PIC_N];     /* the newest unpacked tile of every cell: the other page takes it from here a picture later */
+static u16 pmap[PIC_H][64];
+static volatile u8 v_flip, page;     /* page: the one on screen */
+static u8 cur, map_dirty; static u16 cell;
+static u8 hold, curhold, timer, ev, left, home, going; static u8 frame_no;
+static const clip_t *clip;
+/* the scene */
+static const u8 *base, *raw, *four, *two, *twoc, *table, *streams; static u16 n2, n4; static u16 cnt[3];
+static const u8 *sp; static u16 codes[128];
+extern const u8 *parse_cells(const u8 *s, u16 *want, u16 *cnt, const u16 *tab);
+u32 expand[256], rep[16]; const u8 *dr_raw, *dr_four, *dr_two, *dr_twoc; u16 dr_n2, dr_n24, dr_mask;      /* for unpack.s */
+extern u16 draw_cells(u16 *want, u16 *vram, u32 left, u16 *list, u32 room, u32 until);
 
-/* 896 unrolled OUTIs = 14336 cycles: fits the 70-line VBlank (15960) */
-static void blit_code(void) __naked { __asm
-	.rept 896
-	outi
-	.endm
-	ret
-__endasm; }
-
-static void blit(void) __naked { __asm
-	ld	a,(_b_row)
-	ld	l,a
-	ld	h,#0
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl		; row*64
-	ld	a,l
-	out	(#0xBF),a
-	ld	a,h
-	or	a,#0x78
-	out	(#0xBF),a
-	ld	de,#_v_map
-	add	hl,de
-	ex	de,hl		; de = source
-	ld	a,(_b_rows)	; target = code_end - rows*128
-	rrca
-	ld	b,a
-	and	a,#0x7F
-	ld	h,a
-	ld	a,b
-	and	a,#0x80
-	ld	l,a		; hl = rows*128
-	push	de
-	ex	de,hl
-	ld	hl,#(_blit_code + 1792)
-	or	a,a
-	sbc	hl,de
-	pop	de
-	ex	de,hl		; hl = source, de = target
-	push	de
-	ld	c,#0xBE
-	ret
-__endasm; }
-
-/* upload a_cnt tiles from a_src into the slots listed at a_slots; safe while the display is on */
-static void up_tiles(void) __naked { __asm
-	ld	hl,(_a_src)
-	ld	de,(_a_slots)
-	ld	a,(_a_cnt)
-	ld	b,a
-00001$:
-	push	bc
-	ld	a,(de)
-	inc	de
-	push	de
-	ld	e,a
-	ld	a,(_a_hi)
-	ld	d,a		; de = slot
-	ex	de,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	ex	de,hl
-	ld	a,d
-	or	a,#0x40
-	ld	d,a
-	di
-	ld	a,e
-	out	(#0xBF),a
-	ld	a,d
-	out	(#0xBF),a
-	ei
-	ld	c,#0xBE
-	.rept 32
-	outi
-	nop
-	nop
-	nop
-	.endm
-	pop	de
-	pop	bc
-	dec	b
-	jp	nz,00001$
-	ld	(_a_src),hl
-	ld	(_a_slots),de
-	ret
-__endasm; }
-
-/* apply the cell runs at a_p to v_map; a_first = first run's skip, a_last = end offset */
-static void cells(void) __naked { __asm
-	ld	hl,(_a_p)
-	ld	de,#_v_map
-00010$:
-	ld	a,(hl)
-	inc	hl
-	inc	a
-	jr	z,00019$
-	dec	a
-	add	a,a		; skip*2
-	jr	nc,00011$
-	inc	d
-00011$:
-	add	a,e
-	ld	e,a
-	jr	nc,00012$
-	inc	d
-00012$:
-	ld	a,(hl)
-	inc	hl
-	ld	c,#0
-	bit	7,a
-	jr	z,00013$
-	inc	c
-	and	a,#0x7F
-00013$:
-	or	a,a
-	jr	z,00010$
-	ld	b,a
-	ld	a,c
-00014$:
-	ld	c,(hl)
-	inc	hl
-	ex	de,hl
-	ld	(hl),c
-	inc	hl
-	ld	(hl),a
-	inc	hl
-	ex	de,hl
-	djnz	00014$
-	jr	00010$
-00019$:
-	ld	(_a_p),hl
-	ld	(_a_e),de
-	ret
-__endasm; }
-
-static void out_pal(void) {
-	u8 i; const u8 *p = v_pal;
-	VDPC = 0; VDPC = 0xC0;
-	for (i = 16; i; --i) VDPD = *p++;
+static inline u16 be16(const u8 *p) { return *(const u16 *)p; }
+void v_init(void) {
+	u16 i, k; u32 m;
+	for (i = 0; i < 256; ++i) { m = 0; for (k = 0; k < 8; ++k) { m <<= 4; if (i & (0x80 >> k)) m |= 15; } expand[i] = m; }
+	for (i = 0; i < 128; ++i) codes[i] = i >= 64 ? ((i & 0x30) << 9) | ((i & 15) << 8) : i >= 16 ? (i & 3) << 13 : (i & 12) << 11;
+	for (i = 0; i < 16; ++i) rep[i] = i * 0x11111111u;
+	memsetU16(want, 0xFFFF, PIC_N); memsetU16(vram[0], 0xFFFF, PIC_N * 2); memsetU16(dr_in, 0xFFFF, PIC_N);
 }
-static void out_sat(void) {
-	u8 i; const u8 *p = v_saty;
-	VDPC = 0x00; VDPC = 0x7F;
-	for (i = v_satn; i; --i) VDPD = *p++;
-	VDPD = 0xD0;
-	p = v_satx;
-	VDPC = 0x80; VDPC = 0x7F;
-	for (i = v_satn; i; --i) { VDPD = *p++; VDPD = *p++; }
+static void open_set(u8 set) {
+	const u8 *p; u16 n16;
+	cur = set; base = p = video_bin + set_off[set];
+	n2 = be16(p); n4 = be16(p + 2); n16 = be16(p + 4);
+	raw = p + 104; four = raw + ((u32)n16 << 5); two = four + (u32)n4 * 18; twoc = two + ((u32)n2 << 3);
+	table = twoc + n2; if ((u32)table & 1) ++table;
+	streams = table + be16(p + 6) * 12;
+	dr_n2 = n2; dr_n24 = n2 + n4; dr_raw = raw - ((u32)dr_n24 << 5); dr_four = four - (u32)n2 * 18; dr_two = two; dr_twoc = twoc;
 }
+const u16 *v_palette(u8 set) { return (const u16 *)(video_bin + set_off[set] + 8); }
 
-void v_isr(void) {
-	v_keys |= SMS_getKeysPressed();
-	if (!v_busy) {
-		if (v_flip) { if (b_rows) blit(); v_flip = 0; if (v_palf == 2) { out_pal(); v_palf = 0; } }
-		else {
-			if (v_palf) { out_pal(); v_palf = 0; }
-			if (v_satf) { out_sat(); v_satf = 0; }
-		}
-	}
-	{
-		SMS_saveROMBank();
-		SMS_mapROMBank(v_mbank); PSGFrame();
-		SMS_mapROMBank(AUDIO_BANK); PSGSFXFrame();
-		if (v_pal50 && ++five == 5) { five = 0; SMS_mapROMBank(v_mbank); PSGFrame(); SMS_mapROMBank(AUDIO_BANK); PSGSFXFrame(); if (v_timer < 254) ++v_timer; }
-		SMS_restoreROMBank();
-	}
+static u16 open_stream(u8 k) {                          /* returns how many pictures it holds */
+	const u8 *t = table + k * 6u; const u8 *s = streams + *(const u32 *)t;
+	cnt[0] = be16(s); cnt[1] = be16(s + 2) + n2; cnt[2] = be16(s + 4) + n2 + n4; sp = s + 6;
+	return be16(t + 4);
+}
+/* apply one picture's changes to the map */
+static void parse(void) { sp = parse_cells(sp, want, cnt, codes); cell = 0; }
+/* Tiles go to VRAM through a transfer list of our own: SGDK's queue takes 1200 cycles per entry to fill, this about 200.
+ * It has the same layout, so SGDK's own flushQueue() can send it */
+extern void flushQueue(u16 n); extern DMAOpInfo *dmaQueues;
+static DMAOpInfo ops[190]; static volatile u16 n_ops; static u16 built, sent;
+/* start of the vertical blank: tiles first, then the page swap that may need them. The main program touches the VDP only in
+ * SYS_doVBlankProcess, which waits for this interrupt */
+void v_vint(void) {
+	u16 n = n_ops;
 	++v_clock;
+	if (n) { DMAOpInfo *q = dmaQueues; n_ops = 0; dmaQueues = ops; flushQueue(n); dmaQueues = q; }
+	if (v_flip) { *((vu16 *)VDP_CTRL_PORT) = 0x8400 | ((page ? A_PAGE0 : A_PAGE1) >> 13); page ^= 1; v_flip = 0; ++v_dbg_flips; }
 }
-
-static u8 *u_p; static u8 u_left, u_bank;
-
-static void parse(void) {
-	u8 *p = v_ptr, *d = v_up; u8 n, k;
-	SMS_mapROMBank(v_bank);
-	if (*p == 0xFF) { ++v_bank; SMS_mapROMBank(v_bank); p = (u8 *)0x8000; }
-	v_hold = *p++; v_ev = *p++;
-	while ((n = *p) != 0) {
-		k = (n & 127) + 4;
-		__builtin_memcpy(d, p, k); d += k; p += k;
-	}
-	*d = 0; ++p;
-	u_p = v_up; u_left = 0;
-	/* rows touched */
-	if (*p == 255) { b_rows = 0; a_p = p + 1; }
-	else {
-		u16 c = p[0]; u8 *q = p;
-		while (q[1] == 0) { q += 2; c += q[0]; }
-		b_row = c >> 5;
-		a_p = p; cells();
-		b_rows = (u8)(((u16)(a_e - v_map) + 63) >> 6) - b_row;
-	}
-	v_ptr = a_p;
+static inline void op(DMAOpInfo *o, u16 src, u16 to, u16 len) {         /* src: RAM address / 2, len in words */
+	o->regLenL = 0x9300 | (len & 0xFF); o->regLenH = 0x9400 | (len >> 8);
+	((u16 *)&o->regAddrMStep)[0] = 0x9600 | (src >> 8); ((u16 *)&o->regAddrMStep)[1] = 0x8F02;
+	((u16 *)&o->regAddrHAddrL)[0] = 0x977F; ((u16 *)&o->regAddrHAddrL)[1] = 0x9500 | (src & 0xFF);
+	((u16 *)&o->regCtrlWrite)[0] = 0x4000 | (to & 0x3FFF); ((u16 *)&o->regCtrlWrite)[1] = 0x80 | (to >> 14);
 }
-
-/* returns 1 when every upload of the record is done */
-static u8 upload(u8 budget) {
-	u8 k;
-	v_busy = 1;
-	for (;;) {
-		if (!u_left) {
-			k = *u_p;
-			if (!k) { v_busy = 0; return 1; }
-			u_left = k & 127; a_hi = k >> 7;
-			u_bank = TILE_BANK0 + u_p[1];
-			a_src = (u8 *)(u_p[2] | ((u16)u_p[3] << 8));
-			a_slots = u_p + 4;
-			u_p += 4 + u_left;
-		}
-		if (!budget) break;
-		k = u_left; if (k > budget) k = budget;
-		SMS_mapROMBank(u_bank);
-		a_cnt = k; up_tiles();
-		u_left -= k; budget -= k;
-	}
-	v_busy = 0;
-	return 0;
+/* bring the hidden page closer to the wanted picture until the beam reaches line `until` or `room` tiles are on their way; 1 = done */
+static bool draw(u8 until, u8 room) {
+	static u16 list[384]; u8 hid = page ^ 1; u16 left, n = 0, a, len; const u16 vbase = hid ? PIC_N * 32 : 0, lo = (u16)((u32)dr_buf >> 1); const u16 *l = list + 1; DMAOpInfo *o = ops;
+	list[0] = 0xFFFF; sent = 0;
+	left = draw_cells(want + cell, vram[hid] + cell, PIC_N - cell, list + 1, room, until);
+	if (dr_mask & 0xE000) map_dirty |= 1 << hid;
+	for (; (a = *l++) != 0xFFFF; ++o, ++n) { len = *l++ - a; sent += len; op(o, lo + (a << 4), vbase + (a << 5), len << 4); }
+	built = n; cell = PIC_N - left; return !left;
 }
-
-void v_start(u16 clip, u8 loop) {
-	const clip_t *c = &clips[clip];
-	v_bank = v_bank0 = c->bank; v_ptr = v_ptr0 = (u8 *)c->addr;
-	v_n = v_left = c->n; v_loop = loop; v_stop = 0; v_shown = 0; v_frame = 0;
-	v_state = ST_NEXT;
+/* which palette every cell of the hidden page uses. Goes on the same list as the tiles */
+static void add_map(void) {
+	u8 hid = page ^ 1; u16 x, y, t = hid ? PIC_N : 0; const u16 *w = want; u16 *m;
+	map_dirty &= ~(1 << hid);
+	for (y = 0; y < PIC_H; ++y) { m = pmap[y]; for (x = PIC_W / 4; x; --x) { *m++ = (*w++ & 0x6000) | t++; *m++ = (*w++ & 0x6000) | t++; *m++ = (*w++ & 0x6000) | t++; *m++ = (*w++ & 0x6000) | t++; } }
+	op(&ops[built++], (u16)((u32)pmap >> 1), hid ? A_PAGE1 : A_PAGE0, PIC_H * 64 - 24); sent += 72;
 }
-
-void v_load(u16 snap) {
-	v_start(snap, 0);
-	parse();
-	while (!upload(200)) ;
-	v_flip = 1;
+static inline void publish(void) { n_ops = built; }     /* only now may the interrupt send it: tiles, map and swap always go out in that order */
+static void show_now(void) {                            /* finish the wanted picture without waiting for its turn */
 	while (v_flip) ;
-	v_state = ST_DONE; v_event = 0; v_timer = 0; v_curhold = 0;
+	while (!draw(200, 188)) { publish(); while (n_ops) ; }
+	add_map(); publish(); while (n_ops) ;
+	v_flip = 1; while (v_flip) ;
 }
-
+void v_load(u8 set, u8 hub) {
+	u16 i; while (v_flip) ;
+	open_set(set); open_stream(set_hub[set][hub] << 1);
+	for (i = 0; i < PIC_N; ++i) want[i] = 0; memsetU16(vram[0], 0xFFFF, PIC_N * 2); memsetU16(dr_in, 0xFFFF, PIC_N); map_dirty = 3;
+	parse(); show_now();
+	v_state = ST_DONE; v_event = 0; timer = 0; curhold = 0; going = 0; clip = NULL;
+}
+void v_goto(u8 hub) {
+	open_stream(set_hub[cur][hub] << 1); parse(); home = hub;
+	hold = 1; ev = 0; left = 0; going = 1; clip = NULL; v_stop = 0; v_state = ST_DRAW;
+}
+void v_start(u16 n) {
+	clip = &clips[n]; v_stop = 0; going = 0; frame_no = 0; left = clip->n;
+	if (clip->own) {                                    /* its first picture is on screen already */
+		--left; hold = clip->hold; ev = clip->ev ? clip->ev[0] : 0; cell = 0; frame_no = 1;
+		open_stream((clip->idx << 1) | 1); v_state = ST_DRAW;
+	} else { open_stream((clip->idx << 1) | 1); v_state = ST_NEXT; }
+}
+static bool next(void) {                                /* 0 = the clip is over */
+	if (!clip) return FALSE;
+	if (left) { parse(); --left; hold = clip->hold; ev = clip->ev ? clip->ev[frame_no] : 0; ++frame_no; return TRUE; }
+	if (clip->kind == K_LOOP) {
+		open_stream(clip->idx << 1); parse(); hold = clip->hold; ev = clip->ev ? clip->ev[0] : 0; frame_no = 1; left = clip->n - 1;
+		open_stream((clip->idx << 1) | 1); return TRUE;
+	}
+	if (clip->kind == K_END) return FALSE;
+	open_stream(set_hub[cur][0] << 1); parse(); hold = 1; ev = 0; clip = NULL; return TRUE;      /* back to rest */
+}
 void v_tick(void) {
-	if (v_timer != 255) ++v_timer;
+	static u8 five; bool x;
+	if (timer < 250) { ++timer; if (IS_PAL_SYSTEM && ++five >= 5) { five = 0; ++timer; } }
+	if (v_stop && v_state != ST_DONE && v_state != ST_FLIP && !going) { v_state = ST_DONE; return; }
 	switch (v_state) {
 	case ST_DONE: return;
 	case ST_FLIP:
 		if (v_flip) return;
-		if (v_ev) v_event = v_ev;
-		if (v_hold > 1) { v_frame = v_shown; ++v_shown; if (v_stop) { v_state = ST_DONE; return; } }
-		v_state = ST_NEXT;
+		if (ev) v_event = ev;
+		if (v_stop && !going) { v_state = ST_DONE; return; }
+		v_state = ST_NEXT; /* fall through */
 	case ST_NEXT:
-		if (!v_left) {
-			if (!v_loop || v_stop) { v_frame = v_loop ? 0 : v_frame; v_state = ST_DONE; return; }
-			v_bank = v_bank0; v_ptr = v_ptr0; v_left = v_n; v_shown = 0;
-		}
-		parse(); --v_left;
-		v_state = ST_UP;
-	case ST_UP:
-		if (!upload(34)) return;
+		if (!next()) { if (timer < (v_fast ? 2 : curhold) && !going) return; v_state = ST_DONE; return; }
+		v_state = ST_DRAW; /* fall through */
+	case ST_DRAW:
+		x = draw(190, 185); if (x && (map_dirty & (1 << (page ^ 1)))) add_map();
+		publish(); if (!x) return;
 		v_state = ST_WAIT;
+		if (sent * 32 + DMA_getQueueTransferSize() > 5200) return;          /* let it land first; a little can go in the same blank as the swap */
+		/* fall through */
 	case ST_WAIT:
-		if (v_timer >= (v_fast && v_curhold > 2 ? 2 : v_curhold)) { v_timer = 0; v_curhold = v_hold; v_flip = 1; v_state = ST_FLIP; }
+		if (timer >= (v_fast && curhold > 2 ? 2 : curhold)) { timer = 0; curhold = hold; v_flip = 1; v_state = ST_FLIP; }
 	}
-}
-
-void v_sprite(u16 src) {
-	static const u8 slots[9] = { 96, 97, 98, 99, 100, 101, 102, 103, 104 };
-	u8 *s = a_src, *l = a_slots, h = a_hi;      /* a clip upload may be half done: leave its place marked */
-	SMS_saveROMBank(); SMS_mapROMBank(AUDIO_BANK);
-	a_src = (u8 *)src; a_slots = (u8 *)slots; a_hi = 0; a_cnt = 9;
-	v_busy = 1; up_tiles(); v_busy = 0;
-	a_src = s; a_slots = l; a_hi = h;
-	SMS_restoreROMBank();
 }

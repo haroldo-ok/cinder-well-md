@@ -4,9 +4,8 @@ Pick the smallest tool that does the job:
 
 | You want to change | Use |
 | --- | --- |
-| words, names, life, damage, prices, colours | the workshop page, straight on the finished ROM. Nothing to install |
 | rooms, new enemies, levels, story | the text files in `game/`, then `make` |
-| pictures and animations | PNG files in `art/`, then `make art` |
+| pictures and animations | PNG files in `art/`, then `make encode` |
 | how fighting or relics work | the C in `src/` |
 
 ## Start
@@ -15,9 +14,7 @@ You need Linux, macOS or Windows with WSL, plus `make`, `gcc` and Python 3.
 
     make play              the game in your terminal. Works at once, no console tools needed
     make play ROOM=altar   every door leads to the altar
-    make setup             once: installs the console compiler
-    make                   builds cinderwell.sms
-    make try ROOM=altar    builds cinderwell-try.sms, where every door leads to the altar
+    make GDK=...           builds out/rom.bin (see README.md)
 
 If you mistype something, `make` says which file and line, what is wrong and what it could have been. `make check` only looks for mistakes.
 
@@ -106,25 +103,22 @@ mouth debt borrowed paid pedlar journal respect wisp tam met_tam saw_bedroom`, a
 
 ## Use your own pictures
 
-Put numbered PNGs in `art/PICTURE/ANIMATION/` and run `make art` (under a minute, plus the build):
+Put numbered PNGs in `art/PICTURE/ANIMATION/` and run `make encode` (some minutes; needs the rendered footage, so run `make footage` once first):
 
     art/altar/act/01.png 02.png ...      replaces one animation
     art/kitchen/idle/01.png ...          a new picture for rooms. idle loops; act and act2 are optional
 
-- Any size works; they are cut to 256x112. Up to 24 per animation, and 6 to 10 is typical.
-- Each picture (all its animations together) gets 16 of the console's 64 colours. If you replace only some animations, they use the colours it had.
+- Any size works; they are cut to 320x144. Up to 24 per animation, and 6 to 10 is typical.
+- Each picture (all its animations together) gets three palettes of 15 out of 512 colours.
 - To replace an enemy, use its id: `art/murk/idle`, `appear`, `attack`, `strike`, `flare`, `guard`, `attack2`, `crit`, `charge`, `die`.
 - `act` should start and end near the first idle picture. In `act2`, damage lands about halfway.
 - The ROM is nearly full. If yours does not fit, all footage is made slightly rougher until it does.
 
-Remove the folder and run `make art` to get the original back. Animation speeds and sounds are in `tools/config.py`. The original footage is 3D code in `tools/render.c`.
-
-## Bring changes from the workshop page
-
-On the page: My changes, then Download changes.json. Save it as `game/changes.json` and run `make`. It goes on top of the text files, so delete it if you would rather edit those.
+Remove the folder and run `make encode` to get the original back. Animation speeds and sounds are in `tools/config.py`. The original footage is 3D code in `tools/render.c`.
 
 ## Change the rules in C
 
+- Set `try_room` in `src/content.c` to a room's number + 1 and every door leads there
 - `src/main.c`: fighting (`rounds`), enemy tricks (`special`), relic effects (search `R_BELL`), saves, the order of a run
 - `src/rooms.c`: the pedlar, fights, the vault, doors and debts. `src/meta.c`: the rim, PAUSE, bestiary and endings
 - Text in C goes inside `T("...")`. Choices go through `menu()` and luck through `rnd()`, or resuming a run will break

@@ -1,4 +1,4 @@
-/* bank 3: title, the rim, options, vows, seeds, bestiary, PAUSE, story, endings */
+/* title, the rim, options, vows, seeds, bestiary, PAUSE, story, endings */
 #include "game.h"
 #include "content_meta.h"
 
@@ -33,7 +33,7 @@ SHARED void join_b(u8 w) {
 /* ---- the Keeper's lesson: a first fight with someone talking you through it */
 SHARED void guide_b(u8 i) {
 	static u8 told;
-	if (i == 99) { told = 0; save(); tell(T("\"There,\" says the Keeper, fainter now. \"That is all fighting is. The doors do not lie, if you listen to them.\"")); tell(T("\"And if I ever go on too long, hold button 2 and I will hurry.\" Then the voice is gone, and you are on your own.")); return; }
+	if (i == 99) { told = 0; save(); tell(T("\"There,\" says the Keeper, fainter now. \"That is all fighting is. The doors do not lie, if you listen to them.\"")); tell(T("\"And if I ever go on too long, hold B and I will hurry.\" Then the voice is gone, and you are on your own.")); return; }
 	if (told & (1 << i)) return; told |= 1 << i;
 	switch (i) {
 	case I_ATT: tell(T("The Keeper's voice, close to your ear: \"That one means an ordinary blow. Strike back, or Guard: a blocked blow throws sparks, and sparks fill your lamp.\"")); break;
@@ -115,10 +115,10 @@ static void options(u8 lite) {
 	for (;;) {
 		opt_lines(19, s);
 		do if (lite) frame_lite(); else frame(); while (!pressed);
-		if (pressed & PORT_A_KEY_UP) s = (s - 1) & 3;
-		if (pressed & PORT_A_KEY_DOWN) s = (s + 1) & 3;
+		if (pressed & BUTTON_UP) s = (s - 1) & 3;
+		if (pressed & BUTTON_DOWN) s = (s + 1) & 3;
 		if (pressed & KEY_B) break;
-		if (pressed & (KEY_A | PORT_A_KEY_LEFT | PORT_A_KEY_RIGHT)) {
+		if (pressed & (KEY_A | BUTTON_LEFT | BUTTON_RIGHT)) {
 			if (s == 3) { if (pressed & KEY_A) break; continue; }
 			if (s == 0) { if (sv.opt & OPT_INSTANT) sv.opt &= ~(OPT_INSTANT | OPT_SLOW); else if (sv.opt & OPT_SLOW) { sv.opt &= ~OPT_SLOW; sv.opt |= OPT_INSTANT; } else sv.opt |= OPT_SLOW; }
 			if (s == 1) { sv.opt ^= OPT_MUTE; apply_mute(); }
@@ -157,21 +157,21 @@ static u8 page_relics(u8 top, u8 sel) { /* one relic at a time, with its partner
 }
 SHARED void pause_menu(void) {
 	static u8 pg; u8 n = 0, sel = 0, item = 0;
-	v_satn = 0; v_satf = 1;
+	hide_sprites();
 	if (!hud_on) { options(1); pressed = 0; return; }
 	for (;;) {
 		clear_rows(14, 10);
 		if (pg == 0) page_stats(); else if (pg == 1) n = page_relics(0, sel);
 		else { put_t(1, 14, T("PAUSED")); put_t(3, 16, T("Back to the well")); put_t(3, 17, T("Options")); put_t(3, 18, T("Save and quit")); put(1, 16 + item, ">"); para(20, T("Your place is kept exactly: same moment, same luck."), 2); }
-		put_t(1, 23, T("Left/right: page    PAUSE: back"));
+		put_t(1, 23, T("Left/right: page          START: back"));
 		do frame_lite(); while (!pressed);
-		if (pressed & KEY_B) break;
-		if (pressed & PORT_A_KEY_LEFT) pg = pg ? pg - 1 : 2;
-		if (pressed & PORT_A_KEY_RIGHT) pg = pg == 2 ? 0 : pg + 1;
-		if (pg == 1 && n) { if (pressed & PORT_A_KEY_UP) sel = sel ? sel - 1 : n - 1; if (pressed & PORT_A_KEY_DOWN) sel = sel + 1 >= n ? 0 : sel + 1; }
+		if (pressed & (KEY_B | KEY_START)) break;
+		if (pressed & BUTTON_LEFT) pg = pg ? pg - 1 : 2;
+		if (pressed & BUTTON_RIGHT) pg = pg == 2 ? 0 : pg + 1;
+		if (pg == 1 && n) { if (pressed & BUTTON_UP) sel = sel ? sel - 1 : n - 1; if (pressed & BUTTON_DOWN) sel = sel + 1 >= n ? 0 : sel + 1; }
 		if (pg == 2) {
-			if (pressed & PORT_A_KEY_UP) item = item ? item - 1 : 2;
-			if (pressed & PORT_A_KEY_DOWN) item = item == 2 ? 0 : item + 1;
+			if (pressed & BUTTON_UP) item = item ? item - 1 : 2;
+			if (pressed & BUTTON_DOWN) item = item == 2 ? 0 : item + 1;
 			if (pressed & KEY_A) { if (item == 0) break; if (item == 1) { clear_rows(14, 10); options(1); } else { save(); reboot(); } }
 		} else if (pressed & KEY_A) break;
 		sfx(SFX_CURSOR);
@@ -191,16 +191,16 @@ static void bestiary(void) {
 			clear_rows(15, 9); scene(enemies[e].set, 0); idle(); if (known) fade_in(); else set_pal_level(1);
 			if (known) { put_t(1, 16, enemies[e].name); put_t(22, 16, T("slain")); num(b, known); put(28, 16, b); para(17, trick[e], 4); }
 			else { put_t(1, 16, T("???")); para(18, T("You have not beaten this one yet. It is waiting."), 2); }
-			put_t(1, 23, known ? T("Up/down: next  1:play  2:back") : T("Up/down: next          2:back")); nw = 0;
+			put_t(1, 23, known ? T("Up/down: next   A: play   B: back") : T("Up/down: next   B: back")); nw = 0;
 		}
 		if (known) { put_t(3, 22, T("Left/right:")); { static char cb[14]; fetch(cb, clip_name[k], 12); put_at(15, 22, cb, 12); } }
 		in_menu = 4;
 		do frame(); while (!pressed);
 		if (pressed & KEY_B) break;
-		if (pressed & PORT_A_KEY_UP) { e = e ? e - 1 : E_N - 1; nw = 1; }
-		if (pressed & PORT_A_KEY_DOWN) { e = e == E_N - 1 ? 0 : e + 1; nw = 1; }
-		if (pressed & PORT_A_KEY_LEFT) k = k ? k - 1 : 8;
-		if (pressed & PORT_A_KEY_RIGHT) k = k == 8 ? 0 : k + 1;
+		if (pressed & BUTTON_UP) { e = e ? e - 1 : E_N - 1; nw = 1; }
+		if (pressed & BUTTON_DOWN) { e = e == E_N - 1 ? 0 : e + 1; nw = 1; }
+		if (pressed & BUTTON_LEFT) k = k ? k - 1 : 8;
+		if (pressed & BUTTON_RIGHT) k = k == 8 ? 0 : k + 1;
 		if ((pressed & KEY_A) && known && k) {
 			u8 c = clip_id[k]; if (k == 8 && set_clip[enemies[e].set][CL_FINISH] != NONE) c = CL_FINISH;
 			act(c); if (held) { wait(30); scene(enemies[e].set, 0); idle(); fade_in(); } else idle();
@@ -223,13 +223,13 @@ static u8 pick_hero(void) {
 		clear_rows(16, 8); scene(SET_HERO0 + sel, 0); idle();
 		if (open) { fade_in(); put_t(1, 16, hname[sel]); stats(17, sel); para(18, htext[sel], 3); }
 		else { set_pal_level(1); put_t(1, 16, T("???")); para(17, sel == 1 ? T("Someone sits just outside the firelight. Defeat the Hollow Warden and they may come closer.") : T("Someone sits just outside the firelight. Defeat the Cistern Golem and they may come closer."), 4); }
-		put_t(1, 22, T("Left/right: who goes down?")); put_t(1, 23, open ? T("Button 1: go   Button 2: back") : T("Button 2: back"));
+		put_t(1, 22, T("Left/right: who goes down?")); put_t(1, 23, open ? T("A: go   B: back") : T("B: back"));
 		in_menu = 3;
-		do frame(); while (!(pressed & (PORT_A_KEY_LEFT | PORT_A_KEY_RIGHT | KEY_A | KEY_B)));
+		do frame(); while (!(pressed & (BUTTON_LEFT | BUTTON_RIGHT | KEY_A | KEY_B)));
 		menu_sel = sel; in_menu = 0;
 		if (pressed & KEY_B) return 0;
 		if (pressed & KEY_A) { if (open) { sfx(SFX_FLAME); sv.hero = sel; return 1; } continue; }
-		sel = pressed & PORT_A_KEY_LEFT ? (sel ? sel - 1 : 2) : sel == 2 ? 0 : sel + 1; sfx(SFX_CURSOR);
+		sel = pressed & BUTTON_LEFT ? (sel ? sel - 1 : 2) : sel == 2 ? 0 : sel + 1; sfx(SFX_CURSOR);
 	}
 }
 static void swear(void) {
@@ -247,7 +247,7 @@ static void swear(void) {
 static u8 marked_well(void) {           /* five letters choose the whole well */
 	u8 p = 0, i, k; char b[8];
 	clear_rows(16, 8); if (seed[0] < 'A') for (i = 0; i < 5; ++i) seed[i] = "EMBER"[i];
-	put_t(1, 16, T("MARKED WELL: five letters,")); put_t(1, 17, T("the same well for everyone.")); put_t(1, 22, T("No kindling counts here.")); put_t(1, 23, T("Button 1: go   Button 2: back"));
+	put_t(1, 16, T("MARKED WELL: five letters,")); put_t(1, 17, T("the same well for everyone.")); put_t(1, 22, T("No kindling counts here.")); put_t(1, 23, T("A: go   B: back"));
 	for (i = 0; i < 3; ++i) if (sv.best[i].score) { put_at(18, 19 + i, sv.best[i].s, 5); num(b, sv.best[i].score); put(24, 19 + i, b); }
 	in_menu = 5;
 	for (;;) {
@@ -255,9 +255,9 @@ static u8 marked_well(void) {           /* five letters choose the whole well */
 		do frame(); while (!pressed);
 		if (pressed & KEY_B) { in_menu = 0; return 0; }
 		if (pressed & KEY_A) { in_menu = 0; return 1; }
-		if (pressed & PORT_A_KEY_LEFT) p = p ? p - 1 : 4;
-		if (pressed & PORT_A_KEY_RIGHT) p = p == 4 ? 0 : p + 1;
-		k = seed[p]; if (pressed & PORT_A_KEY_UP) k = k == 'Z' ? 'A' : k + 1; if (pressed & PORT_A_KEY_DOWN) k = k == 'A' ? 'Z' : k - 1; seed[p] = k;
+		if (pressed & BUTTON_LEFT) p = p ? p - 1 : 4;
+		if (pressed & BUTTON_RIGHT) p = p == 4 ? 0 : p + 1;
+		k = seed[p]; if (pressed & BUTTON_UP) k = k == 'Z' ? 'A' : k + 1; if (pressed & BUTTON_DOWN) k = k == 'A' ? 'Z' : k - 1; seed[p] = k;
 		sfx(SFX_CURSOR);
 	}
 }
@@ -327,8 +327,8 @@ SHARED u8 title(void) {                /* 1 = pick up the suspended run */
 	u8 i = 0, c; u16 g;
 	for (;;) {
 		game_state = 0; hud_on = 0; zone = 0; run_on = 0; ally = 0; clear_rows(14, 10); hud(); music(MUS_TITLE); show(SET_TITLE);
-		put_t(5, 17, T("A lamplighter's descent")); put(12, 23, "v2.2");
-		do { frame(); ++i; rnd_s += i; put(6, 20, (i & 32) ? "                    " : "PRESS BUTTON 1 OR 2"); } while (!(pressed & (KEY_A | KEY_B)));
+		put_t(8, 17, T("A lamplighter's descent")); put(13, 23, "MEGA DRIVE");
+		do { frame(); ++i; rnd_s += i; put(13, 20, (i & 32) ? "            " : "PRESS  START"); } while (!(pressed & (KEY_A | KEY_B | KEY_START)));
 		if (!rnd_s) rnd_s = 1; g = rnd_s;
 		sfx(SFX_FLAME); clear_rows(16, 8);
 		if (!load_run()) { rnd_s = g; return 0; }

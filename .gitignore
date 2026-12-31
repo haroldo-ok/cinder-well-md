@@ -1,0 +1,7 @@
+out/
+build/*
+!build/video.bin
+tests/.core/
+tests/artifacts/
+prev/
+__pycache__/

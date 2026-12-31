@@ -1,10 +1,7 @@
-/* CINDERWELL - a roguelite choose-your-own-adventure for the Sega Master System
- * Fixed 32K: engine, combat, saves, the run loop. Rooms live in rooms.c (bank 2), menus and story in meta.c (bank 3). */
+/* CINDERWELL - a roguelite choose-your-own-adventure for the Sega Mega Drive / Genesis
+ * This file: state, combat, saves, the run loop. Rooms live in rooms.c, menus and story in meta.c, the console layer in engine.h and video.c. */
 #define AUDIO_TABLES
 #include "game.h"
-#ifndef HOST
-#include "ui_data.h"
-#endif
 
 #ifdef HOST
 #include "content_main.h"          /* on the console: src/content.c, so changing game/ does not recompile the engine */
@@ -28,7 +25,7 @@ u8 phase, fight_on, fctx, fhard; s16 fatk;
 u8 next_trait, trait;                   /* elites */
 u8 door[3], hintv[3], crack, force_room;/* force_room: test hook, 0 = off, else type+1 */
 u8 game_state;                          /* 0 title 1 rim 2 doors 3 event 4 fight 5 end */
-u8 in_menu, menu_sel, m_id;
+volatile u8 in_menu, menu_sel, m_id;      /* volatile: the tests watch them */
 u16 rnd_s = 0xACE1, score;
 u16 arg_n[3]; const char *arg_s; const char *mitem[10]; const u8 *menu_data;
 u8 held;                                /* the last clip ended on a picture of its own (corpse, open chest...): no idle to return to */
@@ -54,10 +51,12 @@ static const field_t run_fields[] = {
 #ifndef HOST
 extern void boon(u8 big); extern u8 enter_room(void); extern u8 robbed_b(void); extern u8 debt_b(void); extern void after_b(void); extern void join_b(u8 w); extern void guide_b(u8 i); extern void make_doors(void); extern u8 pick_door(void); extern void walk(void); extern void descend(void);
 extern void rim(void); extern u8 title(void); extern void ending(u8 won); extern u8 below_choice(void); extern void pause_menu(void); extern void learn_b(void); extern void page_b(u8 p); 
-/* interrupts are off while battery RAM is mapped, so let a pending flip land first: it only just fits its VBlank.
- * battery RAM: 0 progress, 128 the run at its last save, 256 the choices made since, 384 footage already seen */
-static void sr_write(u16 at, const void *p, u8 n) { while (v_flip || v_palf) ; SMS_saveROMBank(); __asm__("di"); SMS_enableSRAM(); __builtin_memcpy((u8 *)SMS_SRAM + at, p, n); SMS_disableSRAM(); __asm__("ei"); SMS_restoreROMBank(); }
-static void sr_read(u16 at, void *p, u8 n) { while (v_flip || v_palf) ; SMS_saveROMBank(); __asm__("di"); SMS_enableSRAM(); __builtin_memcpy(p, (u8 *)SMS_SRAM + at, n); SMS_disableSRAM(); __asm__("ei"); SMS_restoreROMBank(); }
+/* battery RAM (8 bits wide, odd addresses): 0 progress, 128 the run at its last save, 256 the choices made since, 384 footage already seen.
+ * It covers the upper half of the cartridge while it is mapped, so nothing else may read the ROM meanwhile: interrupts off, Z80 held. */
+static void sr_open(bool ro) { SYS_disableInts(); Z80_requestBus(TRUE); if (ro) SRAM_enableRO(); else SRAM_enable(); }
+static void sr_close(void) { SRAM_disable(); Z80_releaseBus(); SYS_enableInts(); }
+static void sr_write(u16 at, const void *p, u8 n) { const u8 *q = p; sr_open(FALSE); while (n--) SRAM_writeByte(at++, *q++); sr_close(); }
+static void sr_read(u16 at, void *p, u8 n) { u8 *q = p; sr_open(TRUE); while (n--) *q++ = SRAM_readByte(at++); sr_close(); }
 #include "engine.h"
 #else
 #include "rooms.c"
@@ -350,11 +349,12 @@ again:
 /* ------------------------------------------------------------------ saves */
 static u8 sum_of(const u8 *p, u8 n) { u8 s = 0x5A; while (n--) s = (u8)((s << 1) | (s >> 7)) ^ *p++; return s; }
 static const u8 old_size[4] = { 14, 17, 53, 59 }; /* older saves were shorter: same fields, checksum right after */
+#define SUM_AT __builtin_offsetof(save_t, sum)       /* the 68000 pads the struct, so not simply its last byte */
 static void fix_save(void) {
 	u8 i, v, *p = (u8 *)&sv;
 	if (sv.magic[0] == 'C' && sv.magic[1] == 'W') {
 		v = sv.magic[2];
-		if (v == 5 && sv.sum == sum_of(p, sizeof(sv) - 1)) return;
+		if (v == 5 && sv.sum == sum_of(p, SUM_AT)) return;
 		if (v && v < 5 && p[old_size[v - 1]] == sum_of(p, old_size[v - 1])) {
 			for (i = old_size[v - 1]; i < sizeof(sv); ++i) p[i] = 0;
 			if (v == 1 && sv.wins) { sv.unlocks = 3; sv.endings = 1; }
@@ -382,10 +382,10 @@ u8 load_run(void) {
 }
 #ifndef HOST
 void save(void) {
-	sv.sum = sum_of((u8 *)&sv, sizeof(sv) - 1);
+	sv.sum = sum_of((u8 *)&sv, SUM_AT);
 	sr_write(0, &sv, sizeof(sv)); sr_write(SR_SEEN, seen, sizeof(seen));
 }
-void reboot(void) { PSGStop(); PSGSFXStop(); PSGSilenceChannels(); __asm__("di\n jp 0"); }
+void reboot(void) { XGM2_stop(); wait_frames(3); SYS_hardReset(); }
 #endif
 
 /* ------------------------------------------------------------------ the run */
@@ -481,51 +481,17 @@ u8 one_run(u8 resume) {
 #ifdef HOST
 #include "meta.c"
 #else
-#ifdef GALLERY
-u16 g_step; volatile u8 g_go;           /* plays every clip and every idle exit, pausing after each for a VRAM dump */
-static void g_wait(void) { finish(); ++g_step; while (!g_go) frame(); g_go = 0; }
-static void gallery(void) {
-	u8 s, c, k, t;
-	for (s = 0; s < NSETS; ++s) {
-		u8 jun = s >= SET_JUN0 && s <= SET_JUN3;
-		for (c = 0; c < 16; ++c) if (set_clip[s][c] != NONE) {
-			scene(s, jun ? c - CL_LEFT : ((s <= SET_WINTER && c == CL_APPEAR) || ((s == SET_VICTORY || s == SET_DAWN) && c == CL_ACT)) ? 1 : 0);
-			set_pal_level(3); v_start(set_clip[s][c], 0); g_wait();
-		}
-		if (set_exit[s] != NONE) for (c = 0; c < (jun ? 3 : 1); ++c) for (k = 0; k < (jun ? 4 : (s <= SET_WINTER || s == SET_BLADES || s == SET_RIM || s == SET_CAGE || s == SET_VAULT || (s >= SET_HERO0 && s <= SET_HERO2)) ? 8 : s == SET_CHEST ? 1 : 6); ++k) for (t = 0; t < (jun ? 3 : 1); ++t) {
-			scene(s, c); set_pal_level(3); cur_idle = c; idle();
-			{ u8 w = 0; while (k && !(v_shown > k) && ++w) frame(); }
-			to_hub(t); g_wait();
-		}
-	}
-	g_step = 0xFFFF; for (;;) frame();
-}
-#endif
-void main(void) {
-	SMS_displayOff();
-	SMS_useFirstHalfTilesforSprites(1);
-	SMS_mapROMBank(AUDIO_BANK); SMS_loadTiles((void *)0x8000, 0, 3072);   /* the UI font shares the effects bank */
-	SMS_loadSpritePalette(ui_pal); SMS_zeroBGPalette(); SMS_setBackdropColor(0);
-	SMS_VRAMmemsetW(0x3800, UI, 0x700); SMS_initSprites(); SMS_copySpritestoSAT();
-	__asm__("di"); SMS_enableSRAM(); __builtin_memcpy(&sv, (void *)SMS_SRAM, sizeof(sv)); SMS_disableSRAM(); __asm__("ei");
-	fix_save();
+int main(bool hard) {
+	(void)hard;
+	engine_init();
+	sr_read(0, &sv, sizeof(sv)); fix_save();
 	sr_read(SR_SEEN, seen, sizeof(seen)); if (sv.runs == 0) { u8 i; for (i = 0; i < NSETS; ++i) seen[i] = 0; }
-	v_mbank = AUDIO_BANK;
-	SMS_setFrameInterruptHandler(v_isr);
-	/* 50 or 60 Hz? time one frame: a PAL frame is 71136 cycles, an NTSC one 59736 */
-	{ u8 c = v_clock; u16 t = 0; while (c == v_clock) ; c = v_clock; while (c == v_clock) ++t; v_ticks = t; v_pal50 = t > PAL_TICKS; }
 	force_room = try_room[0]; if (force_room) sv.guided = 1;
-	SMS_displayOn();
-#ifdef GALLERY
-	gallery();
-#endif
 	for (;;) {
-		u8 won = 0;
-		BANKED(META_BANK, won = title())
+		u8 won = title();
 		if (won) won = one_run(1);
-		while (!won) { BANKED(META_BANK, rim()) won = one_run(0); }
+		while (!won) { rim(); won = one_run(0); }
 	}
+	return 0;
 }
-SMS_EMBED_SEGA_ROM_HEADER(9999, 4);
-SMS_EMBED_SDSC_HEADER_AUTO_DATE(2, 2, "Claude", "Cinderwell", "Prerendered roguelite choose-your-own-adventure");
 #endif
